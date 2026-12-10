@@ -541,12 +541,26 @@ func (c *compiler) call(file string, tag *tagToken, children string, childOffset
 		slots[""] = c.define(compiled)
 	}
 
+	var on []string // "$on:event" "Handler" pairs: events the component emits
 	if ct.live {
+		kept := tag.attrs[:0:0]
 		for _, a := range tag.attrs {
-			if isEventAttr(a.name) {
-				return "", fmt.Errorf("%s:%d: <%s %s>: %s is a live component, so its events are its own: handle them in its template", c.file, ln, tag.name, a.name, ct.typ.Name())
+			if !isEventAttr(a.name) {
+				kept = append(kept, a)
+				continue
 			}
+			event := strings.TrimPrefix(strings.TrimPrefix(a.name, "@"), "lv:")
+			if domEvents[strings.Split(event, ".")[0]] {
+				return "", fmt.Errorf("%s:%d: <%s %s>: %s is a live component, so its DOM events are its own: handle them in its template (or live.Emit a named event)", c.file, ln, tag.name, a.name, ct.typ.Name())
+			}
+			h := strings.TrimSpace(a.value)
+			if !isExportedIdent(h) {
+				return "", fmt.Errorf("%s:%d: <%s %s=%q>: name a handler, as @%s=\"Drop\"; it gets the emitted values", c.file, ln, tag.name, a.name, a.value, event)
+			}
+			c.handlers = append(c.handlers, handlerUse{name: h, nargs: -1, file: c.file, line: ln})
+			on = append(on, strconv.Quote("$on:"+event), strconv.Quote(h))
 		}
+		tag = &tagToken{name: tag.name, attrs: kept, end: tag.end, selfClosing: tag.selfClosing}
 	}
 	attrs, err := c.compileAttrs(tag, ln)
 	if err != nil {
@@ -615,6 +629,7 @@ func (c *compiler) call(file string, tag *tagToken, children string, childOffset
 	for _, s := range sortedKeys(slots) {
 		args = append(args, strconv.Quote("$slot:"+s), strconv.Quote(slots[s]))
 	}
+	args = append(args, on...)
 	c.n++
 	site := fmt.Sprintf("%s:%d", c.file, c.n)
 	return `{{template "x-` + name + `" (xnew $ . "` + name + `" ` + strconv.Quote(site) + ` ` + strings.Join(args, " ") + `)}}`, nil
@@ -890,6 +905,19 @@ func validAttrName(k string) bool {
 	}
 	for _, r := range k {
 		if !(r == '-' || r == '_' || r == ':' || r == '.' || r == '@' || '0' <= r && r <= '9' || 'a' <= r && r <= 'z' || 'A' <= r && r <= 'Z') {
+			return false
+		}
+	}
+	return true
+}
+
+func isExportedIdent(s string) bool {
+	if s == "" || !('A' <= s[0] && s[0] <= 'Z') {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		b := s[i]
+		if !(b == '_' || '0' <= b && b <= '9' || isLetter(b)) {
 			return false
 		}
 	}

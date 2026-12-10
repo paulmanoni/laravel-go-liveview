@@ -175,11 +175,16 @@ func (s *templateSet) xnew(root, dot any, tag, site string, kv ...any) (any, err
 		sv.Field(ct.attrs).Set(reflect.Zero(sv.Field(ct.attrs).Type()))
 	}
 	var passed []string
+	on := map[string]string{}
 	for i := 0; i+1 < len(kv); i += 2 {
 		k := kv[i].(string)
 		val := kv[i+1]
 		switch {
 		case k == "$key":
+		case strings.HasPrefix(k, "$on:"):
+			if entry != nil {
+				on[strings.TrimPrefix(k, "$on:")] = val.(string)
+			}
 		case strings.HasPrefix(k, "$slot:"):
 			var buf bytes.Buffer
 			r.dots = append(r.dots, dot)
@@ -244,6 +249,8 @@ func (s *templateSet) xnew(root, dot any, tag, site string, kv ...any) (any, err
 			}
 		}
 		entry.props = props
+		entry.on = on
+		entry.parent = f.path
 	}
 	r.enter(v.Interface(), path, cid)
 	return v.Interface(), nil
@@ -251,11 +258,13 @@ func (s *templateSet) xnew(root, dot any, tag, site string, kv ...any) (any, err
 
 // liveEntry is a session's live component instance.
 type liveEntry struct {
-	ct    *componentType
-	inst  reflect.Value // *T
-	cid   string
-	props map[string]any
-	fresh bool
+	ct     *componentType
+	inst   reflect.Value // *T
+	cid    string
+	props  map[string]any
+	fresh  bool
+	on     map[string]string // emitted event -> the parent's handler
+	parent string            // the parent's identity path; "" for the page
 }
 
 // propValues is what the parent passed: a live component's other

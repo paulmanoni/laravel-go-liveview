@@ -2,8 +2,8 @@
 <ul>
 {{range .Items}}
   <li id="item-{{.ID}}">
-    <x-cart-item key="{{.ID}}" :item=".">
-      <button class="remove" @click="Remove(.ID)">Remove</button>
+    <x-cart-item key="{{.ID}}" :item="." @removed="Remove">
+      <a href="#item-{{.ID}}">#{{.ID}}</a>
     </x-cart-item>
   </li>
 {{end}}

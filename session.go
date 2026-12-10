@@ -23,6 +23,7 @@ type Session struct {
 	last string // HTML the browser holds
 	js   []Command
 
+	emits []emitted
 	comps map[string]*liveEntry // live components by identity path
 	byCID map[string]string     // DOM id -> path
 	nextC int
@@ -99,7 +100,7 @@ func (s *Session) Event(ctx context.Context, name string, args map[string]any) P
 func (s *Session) ComponentEvent(ctx context.Context, cid, name string, args map[string]any) Patch {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.js = nil
+	s.js, s.emits = nil, nil
 	ctx = context.WithValue(ctx, sessionKey{}, s)
 	target := s.page
 	var entry *liveEntry
@@ -111,6 +112,7 @@ func (s *Session) ComponentEvent(ctx context.Context, cid, name string, args map
 			return Patch{Error: s.e.errorText(&PublicError{Msg: "live: that component is gone; reload the page"})}
 		}
 		target = entry.inst.Interface()
+		ctx = context.WithValue(ctx, componentKey{}, path)
 	}
 	var err error
 	if name == SetEvent {
@@ -121,6 +123,44 @@ func (s *Session) ComponentEvent(ctx context.Context, cid, name string, args map
 	}
 	if err != nil {
 		return Patch{Error: s.e.errorText(err), JS: s.js}
+	}
+	// Emitted events run their parents' handlers; the render then starts
+	// at the outermost component whose state may have changed.
+	for n := 0; len(s.emits) > 0; n++ {
+		if n == 64 {
+			return Patch{Error: s.e.errorText(errors.New("live: emitted events keep emitting")), JS: s.js}
+		}
+		em := s.emits[0]
+		s.emits = s.emits[1:]
+		from := s.comps[em.from]
+		if from == nil {
+			continue
+		}
+		h, ok := from.on[em.name]
+		if !ok {
+			continue // nobody listens
+		}
+		var parent any = s.page
+		pctx := context.WithValue(ctx, componentKey{}, "")
+		if from.parent != "" {
+			pe := s.comps[from.parent]
+			if pe == nil {
+				continue
+			}
+			parent = pe.inst.Interface()
+			pctx = context.WithValue(ctx, componentKey{}, from.parent)
+		}
+		if err := s.call(pctx, parent, h, map[string]any{"$args": em.args}); err != nil {
+			return Patch{Error: s.e.errorText(err), JS: s.js}
+		}
+		if len(from.parent) < len(path) {
+			path = from.parent
+		}
+	}
+	if path == "" {
+		entry = nil
+	} else {
+		entry = s.comps[path]
 	}
 	if entry != nil {
 		p, err := s.componentPatch(ctx, path, entry)
@@ -144,6 +184,31 @@ func (s *Session) ComponentEvent(ctx context.Context, cid, name string, args map
 		s.last = html
 	}
 	return p
+}
+
+type componentKey struct{}
+
+type emitted struct {
+	from string // the emitting component's path
+	name string
+	args []any
+}
+
+// Emit raises event name on the live component whose handler is
+// running: the parent's @name="Handler" on its tag gets args. An event
+// the parent doesn't handle is ignored. Emit works only in a live
+// component's event handler.
+func Emit(ctx context.Context, name string, args ...any) error {
+	s, _ := ctx.Value(sessionKey{}).(*Session)
+	path, _ := ctx.Value(componentKey{}).(string)
+	if s == nil || path == "" {
+		return errors.New("live: Emit outside a live component's event handler")
+	}
+	if args == nil {
+		args = []any{}
+	}
+	s.emits = append(s.emits, emitted{from: path, name: name, args: args})
+	return nil
 }
 
 // drop forgets the live components under path that the last render of
