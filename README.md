@@ -77,6 +77,10 @@ var _ = live.Register[Button]()
 </x-card>
 ```
 
+- With the `live` command, the `Register` line is optional: it finds every
+  struct embedding `live.Component` and registers it through a build
+  overlay, without writing into your project. Use it in place of `go`:
+  `live dev`, `live build`, `live test ./...`.
 - `Button` is `<x-button>` (`CartItem` is `<x-cart-item>`), and its
   template is `components/button.html`, in any folder under `components/`.
 - Props are exported fields, in kebab case (`MaxLen` is `max-len`).
@@ -97,6 +101,25 @@ var _ = live.Register[Button]()
   required props fail at load, with the file, line and a did-you-mean.
 - A page file without `{{define}}` is the template of the page it is
   named after (`counter.html` is `Counter`'s).
+
+## The live command
+
+```shell
+go install github.com/paulmanoni/laravel-go-liveview/cmd/live@latest
+live dev
+```
+
+- `live dev` runs `laravel dev` in a go.laravel.com app (with the overlay
+  in `GOFLAGS`, so every rebuild sees it), or builds and restarts your
+  app on save otherwise.
+- `live build`, `run`, `test`, `vet`, `install` and `list` run the same go
+  command with `-overlay`. `live overlay` prints the overlay file, for
+  `GOFLAGS=-overlay=$(live overlay)` in scripts and CI.
+- The overlay is one small directory per project in the user cache
+  directory. Files are rewritten only when a registration changes, so the
+  go build cache doesn't grow; `live dev`'s binary is overwritten in place;
+  overlays of deleted projects are removed. `live clean` removes this
+  project's.
 
 ## Events
 
