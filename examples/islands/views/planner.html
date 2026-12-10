@@ -28,7 +28,7 @@
 <main>
   <p>Picked: <strong id="picked">{{or .Picked "none"}}</strong></p>
   <p>Booked: <span id="booked">{{range .Booked}}{{.}} {{end}}</span></p>
-  {{island "Week" "days" .Days "picked" (bind "Picked" .Picked) "onBook" (event "Book")}}
+  <island:week :days=".Days" bind:picked="Picked" @book="Book" />
   <button lv-click="Clear">Clear from the server</button>
 </main>
 {{end}}

@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"html/template"
 	"reflect"
+	"strconv"
 	"strings"
+	"unicode"
 )
 
 // Bound is a prop an island may write back: bind "Picked" .Picked.
@@ -34,10 +36,17 @@ func island(name string, kv ...any) (template.HTML, error) {
 	props := map[string]any{}
 	binds := map[string]string{}
 	events := map[string]string{}
+	scope := ""
 	for i := 0; i < len(kv); i += 2 {
 		k, ok := kv[i].(string)
 		if !ok {
 			return "", fmt.Errorf("live: island %q: prop name %v is not a string", name, kv[i])
+		}
+		if k == "$scope" {
+			if sc, ok := kv[i+1].(string); ok {
+				scope = ` lv-scope="` + template.HTMLEscapeString(sc) + `"`
+			}
+			continue
 		}
 		switch v := kv[i+1].(type) {
 		case Bound:
@@ -57,7 +66,7 @@ func island(name string, kv ...any) (template.HTML, error) {
 		return ` ` + k + `="` + template.HTMLEscapeString(string(b)) + `"`, nil
 	}
 	var sb strings.Builder
-	sb.WriteString(`<div lv-ignore data-lv-island="` + template.HTMLEscapeString(name) + `"`)
+	sb.WriteString(`<div lv-ignore data-lv-island="` + template.HTMLEscapeString(name) + `"` + scope)
 	for _, a := range []struct {
 		k string
 		v any
@@ -94,4 +103,50 @@ func hasTagOption(tag, opt string) bool {
 		}
 	}
 	return false
+}
+
+// islandCall compiles <island:week :days=".Days" bind:picked="Picked"
+// @book="Book" /> to an {{island}} call. The island registers as
+// "Week": the tag's name in PascalCase.
+func (c *compiler) islandCall(t *tagToken, ln int) (string, error) {
+	name := pascal(strings.TrimPrefix(t.name, "island:"))
+	if name == "" {
+		return "", fmt.Errorf("%s:%d: <%s>: name the island, like <island:date-picker />", c.file, ln, t.name)
+	}
+	args := []string{strconv.Quote(name)}
+	for _, a := range t.attrs {
+		switch {
+		case strings.HasPrefix(a.name, ":"):
+			if strings.TrimSpace(a.value) == "" {
+				return "", fmt.Errorf("%s:%d: <%s> %s: an expression is empty", c.file, ln, t.name, a.name)
+			}
+			args = append(args, strconv.Quote(a.name[1:]), "("+a.value+")")
+		case strings.HasPrefix(a.name, "bind:"):
+			field := strings.TrimSpace(a.value)
+			if field == "" || !unicode.IsUpper(rune(field[0])) || strings.ContainsAny(field, ". ()") {
+				return "", fmt.Errorf("%s:%d: <%s %s=%q>: name an exported field of the page or component", c.file, ln, t.name, a.name, a.value)
+			}
+			c.binds = append(c.binds, handlerUse{name: field, file: c.file, line: ln})
+			args = append(args, strconv.Quote(strings.TrimPrefix(a.name, "bind:")), "(bind "+strconv.Quote(field)+" ."+field+")")
+		case isEventAttr(a.name):
+			ev := strings.TrimPrefix(strings.TrimPrefix(a.name, "@"), "lv:")
+			handler, callArgs, parens, err := splitCall(strings.TrimSpace(a.value))
+			if err != nil {
+				return "", fmt.Errorf("%s:%d: <%s %s=%q>: %v", c.file, ln, t.name, a.name, a.value, err)
+			}
+			if parens || len(callArgs) > 0 {
+				return "", fmt.Errorf("%s:%d: <%s %s>: the island passes the arguments; write %s=%q", c.file, ln, t.name, a.name, a.name, handler)
+			}
+			c.handlers = append(c.handlers, handlerUse{name: handler, nargs: -1, file: c.file, line: ln})
+			args = append(args, strconv.Quote("on"+pascal(ev)), "(event "+strconv.Quote(handler)+")")
+		case !a.hasValue:
+			args = append(args, strconv.Quote(a.name), "true")
+		default:
+			args = append(args, strconv.Quote(a.name), interpolate(a.value))
+		}
+	}
+	if c.inSlot > 0 {
+		args = append(args, strconv.Quote("$scope"), "(liveScope $)")
+	}
+	return "{{island " + strings.Join(args, " ") + "}}", nil
 }
