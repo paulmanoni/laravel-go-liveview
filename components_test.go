@@ -204,3 +204,28 @@ func TestComponentBesideStruct(t *testing.T) {
 		t.Fatalf("hint: %v", err)
 	}
 }
+
+type eventPage struct{}
+
+func (eventPage) Template() string              { return "page" }
+func (eventPage) Add(ctx context.Context) error { return nil }
+
+// An event on a component tag lands on its root element; a template with
+// no single root has nowhere to put it.
+func TestComponentEventNeedsRoot(t *testing.T) {
+	fsys := fstest.MapFS{
+		"page.html":  {Data: []byte(`<x-badge n="1" @click="Add()" />`)},
+		"badge.html": {Data: []byte(`N {{.N}}`)},
+	}
+	_, err := New(Config{Templates: fsys})
+	if err == nil || !strings.Contains(err.Error(), "Badge's template has no single root element") {
+		t.Fatalf("got %v", err)
+	}
+	got := renderPage(t, map[string]string{
+		"page.html":  `<x-badge n="1" @click="Add()" />`,
+		"badge.html": `<i>{{.N}}</i>`,
+	}, &eventPage{})
+	if !strings.Contains(got, `<i lv-click="Add" lv-click-args="[]">1</i>`) {
+		t.Fatalf("got %s", got)
+	}
+}
