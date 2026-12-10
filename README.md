@@ -44,7 +44,9 @@ laravel.Run(laravel.Options{
 })
 ```
 
-`go run ./laravel/example serve` runs it. Pages are the framework's
+`go run ./laravel/example serve` runs it (with an `APP_KEY`; open
+`http://localhost:8000`). Components go in `resources/views/live/components/`,
+and `live dev` runs `laravel dev` with them registered. Pages are the framework's
 routes (`.Name`, `.Middleware`, `route:list`), pages and events run
 through the web middleware, `livelaravel.Request(ctx)` is the framework
 request (session, user), and a page's socket joins only from the browser

@@ -1,5 +1,6 @@
-// Command example is a live counter in a go.laravel.com app:
-// go run ./example serve
+// Command example is a live page in a go.laravel.com app, with a
+// stateless and a live component. Run it with an APP_KEY set and open
+// http://localhost:8000: go run ./example serve
 package main
 
 import (
@@ -7,6 +8,7 @@ import (
 	"embed"
 	"io/fs"
 
+	live "github.com/paulmanoni/laravel-go-liveview"
 	livelaravel "github.com/paulmanoni/laravel-go-liveview/laravel"
 	"go.laravel.com"
 	"go.laravel.com/config"
@@ -16,17 +18,39 @@ import (
 //go:embed views
 var views embed.FS
 
-type Counter struct {
+// Card is a stateless component: <x-card title="…">…</x-card>.
+type Card struct {
+	live.Component
+	Title    string `live:",required"`
+	Children live.Node
+}
+
+// Tally is a live component: each <x-tally> keeps its own count and
+// tells the page when it changes.
+type Tally struct {
+	live.LiveComponent
+	Label string `live:",required"`
 	Count int
-	Err   string
 }
 
-func (c *Counter) Add(ctx context.Context, n int) error { c.Count += n; return nil }
-
-func (c *Counter) Set(ctx context.Context, f struct{ Value int }) error {
-	c.Count = f.Value
-	return nil
+func (t *Tally) Add(ctx context.Context, n int) error {
+	t.Count += n
+	return live.Emit(ctx, "changed", n)
 }
+
+var (
+	_ = live.Register[Card]()
+	_ = live.Register[Tally]()
+)
+
+// Counter is the page.
+type Counter struct {
+	Total int
+}
+
+func (c *Counter) Changed(ctx context.Context, n int) error { c.Total += n; return nil }
+
+func (c *Counter) Reset(ctx context.Context) error { c.Total = 0; return nil }
 
 func main() {
 	sub, _ := fs.Sub(views, "views")
