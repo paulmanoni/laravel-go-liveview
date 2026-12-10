@@ -357,6 +357,28 @@ func (c *compiler) compileAt(file, src string, offset int) (string, error) {
 			c.track(src[i : i+k+2])
 			out.WriteString(src[i : i+k+2])
 			i += k + 2
+		case strings.HasPrefix(src[i:], "<island:"):
+			tag, err := readTag(src, i)
+			if err != nil {
+				return "", fmt.Errorf("%s:%d: %v", c.file, line(file, offset+i), err)
+			}
+			end := tag.end
+			if !tag.selfClosing {
+				close, after, err := findClose(src, tag.end, tag.name)
+				if err != nil {
+					return "", fmt.Errorf("%s:%d: <%s>: %v", c.file, line(file, offset+i), tag.name, err)
+				}
+				if strings.TrimSpace(src[tag.end:close]) != "" {
+					return "", fmt.Errorf("%s:%d: <%s>: an island renders in the browser and takes no children; write <%s … />", c.file, line(file, offset+i), tag.name, tag.name)
+				}
+				end = after
+			}
+			call, err := c.islandCall(tag, line(file, offset+i))
+			if err != nil {
+				return "", err
+			}
+			out.WriteString(call)
+			i = end
 		case strings.HasPrefix(src[i:], "<x-"):
 			tag, err := readTag(src, i)
 			if err != nil {

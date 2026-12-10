@@ -196,6 +196,30 @@ live dev
 - `live.Push(ctx, live.Command{...})` runs the same commands from a handler.
 - On `<x-…>` tags, events fall through to the component's root element.
 
+## Islands
+
+An island is a client component (Vue, or any JavaScript) inside a live
+page. It renders in the browser; the server sends its props.
+
+```html
+<island:week :days=".Days" bind:picked="Picked" @book="Book" />
+
+<script type="module">
+  import { createApp, h, reactive } from "vue";
+  import { vueIsland } from "/_live/vue.js";
+  Live.island("Week", vueIsland({ createApp, h, reactive }, Week));
+</script>
+```
+
+- `<island:week>` mounts the island registered as `Week`. `:days` is a
+  template expression, a plain attribute a string.
+- `bind:picked="Picked"` lets the island write the field back; the field
+  needs the `live:"client"` tag.
+- `@book="Book"` gives the island an `onBook` function that sends the
+  event with whatever the island passes.
+- Props update in place when the server renders them differently.
+  `go run ./examples/islands` shows it with Vue.
+
 ## Reference
 
 - `Mount(ctx, *http.Request) error` loads state before the first render.
