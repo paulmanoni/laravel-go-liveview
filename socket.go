@@ -71,6 +71,9 @@ func (e *Engine) serveSocket(w http.ResponseWriter, r *http.Request) {
 		c.Close(websocket.StatusNormalClosure, "session expired")
 		return
 	}
+	// A dropped socket can join the session again within SessionTTL,
+	// from the same owner.
+	defer e.pending.Store(s.id, &pendingSession{s: s, owner: e.owner(r), expires: time.Now().Add(e.cfg.SessionTTL)})
 	if err := wsjson.Write(ctx, c, serverMsg{T: "ok", Ref: join.Ref}); err != nil {
 		return
 	}

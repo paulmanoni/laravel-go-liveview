@@ -28,10 +28,12 @@
   function start(root) {
     const sid = root.getAttribute("data-lv-session");
     const proto = location.protocol === "https:" ? "wss:" : "ws:";
-    const ws = new WebSocket(proto + "//" + location.host + PREFIX + "/ws");
+    let ws;
     let ref = 0;
     const queue = [];
     let joined = false;
+    let retry = 0;
+    let rejoin = false;
 
     const send = (msg) => {
       msg.ref = ++ref;
@@ -43,22 +45,38 @@
     roots.push(root);
     mountIslands(root);
 
-    ws.onopen = () => ws.send(JSON.stringify({ t: "join", s: sid, ref: 0 }));
-    ws.onmessage = (ev) => {
-      const msg = JSON.parse(ev.data);
-      if (msg.t === "reload") return location.reload();
-      if (!joined) {
-        joined = true;
-        root.classList.add("lv-connected");
-        queue.splice(0).forEach((m) => ws.send(JSON.stringify(m)));
-        return;
-      }
-      if (!apply(root, msg)) send({ t: "resync" });
-      syncBinds(root);
-      settle(root, msg.ref);
-      mountIslands(root);
+    // connect joins the page's session; after a dropped connection it
+    // joins again (the server keeps the session for a while) and asks for
+    // the page as the server now has it.
+    const connect = () => {
+      ws = new WebSocket(proto + "//" + location.host + PREFIX + "/ws");
+      ws.onopen = () => ws.send(JSON.stringify({ t: "join", s: sid, ref: 0 }));
+      ws.onmessage = (ev) => {
+        const msg = JSON.parse(ev.data);
+        if (msg.t === "reload") return location.reload();
+        if (!joined) {
+          joined = true;
+          retry = 0;
+          root.classList.add("lv-connected");
+          if (rejoin) send({ t: "resync" });
+          queue.splice(0).forEach((m) => ws.send(JSON.stringify(m)));
+          return;
+        }
+        if (!apply(root, msg)) send({ t: "resync" });
+        syncBinds(root);
+        settle(root, msg.ref);
+        mountIslands(root);
+      };
+      ws.onclose = () => {
+        root.classList.remove("lv-connected");
+        // Replies in flight are lost: clear their busy state.
+        for (const r of [...root.lvBusy.keys()]) settle(root, r);
+        joined = false;
+        rejoin = true;
+        setTimeout(connect, Math.min(10000, 250 * 2 ** retry++));
+      };
     };
-    ws.onclose = () => root.classList.remove("lv-connected");
+    connect();
 
     // bind:value / bind:checked: write the field back as the user types.
     for (const domType of ["input", "change"]) {

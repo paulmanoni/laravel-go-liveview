@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
@@ -146,5 +147,33 @@ func TestSocket(t *testing.T) {
 	_ = wsjson.Write(ctx, c2, clientMsg{T: "join", S: string(m[1])})
 	if err := wsjson.Read(ctx, c2, &reply); err != nil || reply.T != "reload" {
 		t.Fatalf("second join: %+v %v", reply, err)
+	}
+
+	// After the first socket drops, the session can be joined again,
+	// with its state.
+	c.Close(websocket.StatusGoingAway, "")
+	var c3 *websocket.Conn
+	for i := 0; i < 50; i++ {
+		c3, _, err = websocket.Dial(ctx, "ws"+strings.TrimPrefix(srv.URL, "http")+"/_live/ws", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = wsjson.Write(ctx, c3, clientMsg{T: "join", S: string(m[1])})
+		if err := wsjson.Read(ctx, c3, &reply); err != nil {
+			t.Fatal(err)
+		}
+		if reply.T == "ok" {
+			break
+		}
+		c3.CloseNow()
+		time.Sleep(10 * time.Millisecond) // the old socket is still closing
+	}
+	defer c3.CloseNow()
+	if reply.T != "ok" {
+		t.Fatalf("rejoin: %+v", reply)
+	}
+	_ = wsjson.Write(ctx, c3, clientMsg{T: "resync", Ref: 2})
+	if err := wsjson.Read(ctx, c3, &reply); err != nil || reply.HTML != "<p>3</p>" {
+		t.Fatalf("resync after rejoin: %+v %v", reply, err)
 	}
 }
