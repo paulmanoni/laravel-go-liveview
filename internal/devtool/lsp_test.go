@@ -192,3 +192,52 @@ func (c *Counter) Bad() {}
 	}
 
 }
+
+func TestLSPFields(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "resources", "views", "live")
+	os.MkdirAll(dir, 0o755)
+	os.WriteFile(filepath.Join(root, "go.mod"), []byte("module app\n"), 0o644)
+	os.WriteFile(filepath.Join(dir, "counter.go"), []byte(`package live
+
+type Counter struct {
+	Clicks int // how many times
+	Title  string
+	Items  []*Item
+}
+
+type Item struct {
+	Name  string
+	Price int
+}
+`), 0o644)
+	c := start(t, root)
+	uri := pathURI(filepath.Join(dir, "counter.html"))
+	text := "{{.Clicks}} {{.Cliks}}\n{{range .Items}}{{.Name}}{{.Nme}}{{$.Title}}{{.}}{{end}}\n{{.Cl"
+	var notes []map[string]any
+	c.notify("textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": uri, "languageId": "html", "version": 1, "text": text}})
+	at := func(line, col int) map[string]any {
+		return map[string]any{"textDocument": map[string]any{"uri": uri}, "position": position{line, col}}
+	}
+	res := c.call("textDocument/completion", at(2, 5), &notes)
+	if !strings.Contains(string(res), `"label":"Clicks"`) || !strings.Contains(string(res), `"label":"Items"`) {
+		t.Fatalf("root fields: %s", res)
+	}
+	diags := fmt.Sprint(notes)
+	if !strings.Contains(diags, "Counter has no field or method Cliks (did you mean Clicks?)") || !strings.Contains(diags, "Item has no field or method Nme (did you mean Name?)") || strings.Count(diags, "has no field") != 2 {
+		t.Fatalf("diagnostics: %s", diags)
+	}
+	// Inside range the dot is an Item.
+	res = c.call("textDocument/completion", at(1, 19), nil)
+	if !strings.Contains(string(res), `"label":"Price"`) || strings.Contains(string(res), `"label":"Clicks"`) {
+		t.Fatalf("range fields: %s", res)
+	}
+	res = c.call("textDocument/hover", at(0, 5), nil)
+	if !strings.Contains(string(res), "Clicks int") || !strings.Contains(string(res), "how many times") {
+		t.Fatalf("hover: %s", res)
+	}
+	res = c.call("textDocument/definition", at(1, 20), nil)
+	if !strings.Contains(string(res), "counter.go") || !strings.Contains(string(res), `"line":9`) {
+		t.Fatalf("definition: %s", res)
+	}
+}
