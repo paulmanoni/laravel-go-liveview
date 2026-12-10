@@ -51,6 +51,39 @@ request (session, user), and a page's socket joins only from the browser
 session, and signed-in user, that rendered it. `APP_DEBUG` turns on
 template reloading and full error text.
 
+## Components
+
+A file in `components/` is a tag: `components/button.html` is
+`<x-button>`, `components/form/input.html` is `<x-form.input>`.
+
+```html
+{{props "variant" "secondary"}}
+<button {{attrs "class" (print "btn btn-" .variant)}}>{{slot}}</button>
+```
+
+```html
+<x-card :title=".Title">
+  <x-button variant="primary" lv-click="Add" lv-value-n="1">+1</x-button>
+  <x-slot:footer>Updated {{.When}}</x-slot:footer>
+</x-card>
+```
+
+- `{{props}}` declares props and defaults; they are fields of the
+  component's dot (`.variant`).
+- A plain attribute is a string (`id="row-{{.ID}}"` works); a `:` attribute
+  is a template expression in the caller (`:title=".Title"`).
+- Attributes that aren't props land where `{{attrs}}` stands: `class` is
+  appended, the rest replace the defaults. Without `{{attrs}}`, an
+  undeclared attribute is an error. `on*` attributes never fall through.
+- `{{slot}}` renders the tag's children with the caller's dot;
+  `<x-slot:footer>` fills `{{slot "footer"}}`, and `{{hasSlot "footer"}}`
+  tests for it. Variables like `$i` from the caller's `range` aren't
+  visible in a slot; use the dot.
+- A page file without `{{define}}` is the template of the page it is
+  named after (`counter.html` is `Counter`'s).
+- Unknown components and props fail at load, with the file, line and a
+  did-you-mean.
+
 ## Events
 
 | Attribute | Sends |
