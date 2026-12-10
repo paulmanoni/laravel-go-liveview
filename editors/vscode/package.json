@@ -1,0 +1,41 @@
+{
+  "name": "laravel-go-liveview",
+  "displayName": "Go LiveView components",
+  "description": "Completion, hover, go-to-definition and diagnostics for <x-\u2026> components in laravel-go-liveview templates.",
+  "version": "0.1.0",
+  "publisher": "paulmanoni",
+  "repository": "https://github.com/paulmanoni/laravel-go-liveview",
+  "engines": {
+    "vscode": "^1.91.0"
+  },
+  "categories": [
+    "Programming Languages"
+  ],
+  "activationEvents": [
+    "workspaceContains:**/go.mod"
+  ],
+  "main": "./extension.js",
+  "contributes": {
+    "configuration": {
+      "title": "Go LiveView",
+      "properties": {
+        "liveview.command": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "description": "Command that starts the language server. Empty: `live lsp` when live is on PATH, else `go run github.com/paulmanoni/laravel-go-liveview/cmd/live@latest lsp`."
+        },
+        "liveview.templates": {
+          "type": "string",
+          "default": "**/*.html",
+          "description": "Glob of the templates the server reads."
+        }
+      }
+    }
+  },
+  "dependencies": {
+    "vscode-languageclient": "^9.0.1"
+  }
+}

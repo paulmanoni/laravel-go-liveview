@@ -12,7 +12,7 @@ import (
 )
 
 // Usage is the command line Run accepts.
-const Usage = "live dev | build | run | test | vet | install | list | overlay | clean [go args]"
+const Usage = "live dev | lsp | build | run | test | vet | install | list | overlay | clean [go args]"
 
 // ErrUsage is returned for an unknown command.
 var ErrUsage = errors.New("usage: " + Usage)
@@ -20,6 +20,9 @@ var ErrUsage = errors.New("usage: " + Usage)
 // Run runs one live command (dev, build, overlay, ...) in the Go module
 // of the working directory.
 func Run(cmd string, args []string) error {
+	if cmd == "lsp" {
+		return ServeLSP(os.Stdin, os.Stdout)
+	}
 	root, err := moduleRoot()
 	if err != nil {
 		return err

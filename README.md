@@ -41,29 +41,59 @@ go get github.com/paulmanoni/laravel-go-liveview/laravel
 // bootstrap/app.go
 laravel.Options{
     Packages: []laravel.Package{livelaravel.New()}, // templates in resources/views/live
-    Routes: laravel.Routes{Web: func(route *routing.Router, cfg *config.Config) {
-        livelaravel.Live("/orders/{order}", &OrderShow{}).Name("orders.show")
-    }},
 }
+
+// routes/web.go
+livelaravel.Live("/counter", &live.Counter{})
 ```
 
-Run it with `laravel live:dev`, which is `laravel dev` with your
-components registered (no generated files, no `live` install). It also
-rebuilds when a `.go` file under `resources/` changes, which `laravel dev`
-alone leaves to Vite.
+A page and its components live side by side in `resources/views/live/`,
+each `.html` next to its `.go` struct:
 
-Inside `route.Prefix` or `route.Group`, use
-`route.Get("/orders/{order}", livelaravel.Page(&OrderShow{}))`, since
-`Live` routes at the top of the web routes.
+```text
+resources/views/live/
+  counter.go    type Counter struct{ Count int }        (a page)
+  counter.html  <h1>{{.Count}}</h1> <x-data title="Hi" />
+  data.go       type Data struct{ live.Component; Title string }
+  data.html     <p>{{.Title}}</p>
+```
 
-`go run ./laravel/example serve` runs it (with an `APP_KEY`; open
-`http://localhost:8000`). A component's `.html` sits beside its `.go` struct
-(`resources/views/live/data.go` and `data.html`). Pages are the framework's
-routes (`.Name`, `.Middleware`, `route:list`), pages and events run
-through the web middleware, `livelaravel.Request(ctx)` is the framework
-request (session, user), and a page's socket joins only from the browser
-session, and signed-in user, that rendered it. `APP_DEBUG` turns on
-template reloading and full error text.
+```shell
+laravel live:dev
+```
+
+- `laravel live:dev` is `laravel dev` with every component registered
+  through a build overlay: no `live.Register` lines, no generated files,
+  no extra install. It also rebuilds when a `.go` file under
+  `resources/` changes, which `laravel dev` alone leaves to Vite.
+- `Live` routes at the top of the web routes. Inside `route.Prefix` or
+  `route.Group`, use `route.Get("/orders/{order}", livelaravel.Page(&OrderShow{}))`.
+- Pages are the framework's routes (`.Name`, `.Middleware`,
+  `route:list`), and pages and events run through the web middleware.
+  `livelaravel.Request(ctx)` is the framework request (session, user). A
+  page's socket joins only from the browser session, and signed-in user,
+  that rendered it.
+- `APP_DEBUG` turns on template reloading and full error text. An error
+  is printed by both the server and the queue worker, since `laravel dev`
+  runs your app twice.
+- `go run ./laravel/example serve` runs the example (with an `APP_KEY`;
+  open `http://localhost:8000`).
+
+## Editor support (VS Code)
+
+Completion of `<x-…>` tags and their props, hover with the Go field and
+its doc, go-to-definition from a tag or prop to the struct, and the
+load-time errors (unknown component, missing required prop) as you type.
+
+```shell
+go install github.com/paulmanoni/laravel-go-liveview/cmd/live@latest
+cd editors/vscode && npm install
+```
+
+Then in VS Code run **Developer: Install Extension from Location…** and
+pick `editors/vscode`. The extension starts `live lsp`, which reads the
+components from your module's Go source, so a new field shows up on
+save. Other editors can run `live lsp` as an HTML language server.
 
 ## Components
 
@@ -135,7 +165,7 @@ func (c *CartItem) Inc(ctx context.Context) error   { c.Qty++; return nil }
 ```
 
 ```html
-<!-- components/cart_item.html -->
+<!-- cart_item.html, beside the CartItem struct -->
 <div class="line">{{.Item.Name}} × {{.Qty}} <button @click="Inc">+</button></div>
 ```
 
