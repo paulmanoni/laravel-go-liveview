@@ -31,6 +31,26 @@ go run ./examples/counter
 
 `go run ./examples/table` shows a live 1,000-row table.
 
+## In a go.laravel.com app
+
+```go
+lv := livelaravel.New(livelaravel.Config{Templates: os.DirFS("resources/views/live")})
+
+laravel.Run(laravel.Options{
+    Packages: []laravel.Package{lv},
+    Routes: laravel.Routes{Web: func(route *routing.Router, cfg *config.Config) {
+        lv.Routes(route).Get("/orders/{order}", &Order{}).Name("orders.show")
+    }},
+})
+```
+
+`go run ./laravel/example serve` runs it. Pages are the framework's
+routes (`.Name`, `.Middleware`, `route:list`), pages and events run
+through the web middleware, `livelaravel.Request(ctx)` is the framework
+request (session, user), and a page's socket joins only from the browser
+session, and signed-in user, that rendered it. `APP_DEBUG` turns on
+template reloading and full error text.
+
 ## Events
 
 | Attribute | Sends |
@@ -61,4 +81,6 @@ client command (`show`, `hide`, `toggle`, `focus`, `add_class`,
 - Don't change the DOM inside a live page from other JavaScript, except
   under an element marked `lv-ignore`; if a patch no longer fits the DOM,
   the client asks for the whole page again.
+- `Config.Owner` ties a page's socket to whoever rendered it (the Laravel
+  package sets it to the session and user).
 - Status: early. Sessions are held in memory on one node.
