@@ -18,7 +18,7 @@ var clientJS []byte
 
 // clientMsg is what the browser sends.
 type clientMsg struct {
-	T    string         `json:"t"` // "join" or "event"
+	T    string         `json:"t"` // "join", "event" or "resync"
 	Ref  int            `json:"ref"`
 	S    string         `json:"s,omitempty"`
 	Name string         `json:"name,omitempty"`
@@ -70,6 +70,12 @@ func (e *Engine) serveSocket(w http.ResponseWriter, r *http.Request) {
 		var m clientMsg
 		if err := wsjson.Read(ctx, c, &m); err != nil {
 			return
+		}
+		if m.T == "resync" {
+			if err := wsjson.Write(ctx, c, serverMsg{T: "ok", Ref: m.Ref, Patch: s.Resync()}); err != nil {
+				return
+			}
+			continue
 		}
 		if m.T != "event" {
 			continue

@@ -29,7 +29,7 @@
         queue.splice(0).forEach((m) => ws.send(JSON.stringify(m)));
         return;
       }
-      apply(root, msg);
+      if (!apply(root, msg)) send({ t: "resync" });
     };
     ws.onclose = () => root.classList.remove("lv-connected");
 
@@ -65,17 +65,68 @@
     return args;
   }
 
+  // apply applies a reply; false means the DOM drifted from the
+  // server's copy and the page needs a resync.
   function apply(root, msg) {
+    let ok = true;
     if (msg.html != null && msg.html !== "") {
       const next = document.createElement("div");
       next.innerHTML = msg.html;
       morphChildren(root, next);
+    }
+    if (msg.ops) {
+      try {
+        for (const op of msg.ops) patch(root, op);
+      } catch (e) {
+        ok = false;
+      }
     }
     if (msg.error) {
       root.dispatchEvent(new CustomEvent("lv:error", { detail: msg.error, bubbles: true }));
       console.error("live:", msg.error);
     }
     for (const cmd of msg.js || []) run(root, cmd);
+    return ok;
+  }
+
+  function at(root, path) {
+    let n = root;
+    for (const i of path) {
+      n = n.childNodes[i];
+      if (!n) throw new Error("live: path");
+    }
+    return n;
+  }
+
+  function frag(html) {
+    const t = document.createElement("template");
+    t.innerHTML = html;
+    return t.content;
+  }
+
+  function patch(root, op) {
+    const n = at(root, op[1]);
+    switch (op[0]) {
+      case "t": n.nodeValue = op[2]; break;
+      case "a": {
+        for (const [k, v] of Object.entries(op[2] || {})) {
+          n.setAttribute(k, v);
+          if (n !== document.activeElement) {
+            if (k === "value" && "value" in n) n.value = v;
+            if (k === "checked") n.checked = true;
+          }
+        }
+        for (const k of op[3] || []) {
+          n.removeAttribute(k);
+          if (k === "checked" && n !== document.activeElement) n.checked = false;
+        }
+        break;
+      }
+      case "r": n.replaceWith(frag(op[2])); break;
+      case "h": n.replaceChildren(frag(op[2])); break;
+      case "+": n.append(frag(op[2])); break;
+      case "-": for (let i = 0; i < op[2]; i++) n.lastChild.remove(); break;
+    }
   }
 
   function run(root, cmd) {

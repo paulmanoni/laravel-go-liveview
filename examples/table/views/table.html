@@ -1,0 +1,19 @@
+{{define "table"}}
+<main>
+  <h1>{{len .Rows}} rows</h1>
+  <button lv-click="Reverse">Reverse</button>
+  <button lv-click="Add">Add row</button>
+  <table>
+    <thead><tr><th>#</th><th>Name</th><th></th></tr></thead>
+    <tbody>
+    {{range .Rows}}
+      <tr id="row-{{.ID}}">
+        <td>{{.ID}}</td>
+        <td>{{.Name}}</td>
+        <td><button lv-click="Bump" lv-value-id="{{.ID}}">Bump</button></td>
+      </tr>
+    {{end}}
+    </tbody>
+  </table>
+</main>
+{{end}}

@@ -33,8 +33,10 @@ type Command struct {
 
 // Patch is the answer to an event.
 type Patch struct {
-	// HTML is the page's new markup; empty when nothing changed.
+	// HTML is the page's new markup, sent when it is smaller than Ops.
 	HTML string `json:"html,omitempty"`
+	// Ops are the DOM changes since the last reply.
+	Ops []Op `json:"ops,omitempty"`
 	// JS are commands pushed while handling the event.
 	JS []Command `json:"js,omitempty"`
 	// Error is the visitor-safe text of a failed event.
@@ -94,10 +96,22 @@ func (s *Session) Event(ctx context.Context, name string, args map[string]any) P
 	}
 	p := Patch{JS: s.js}
 	if html != s.last {
+		if ops, ok := diffHTML(s.last, html); ok && opsSize(ops) < len(html) {
+			p.Ops = ops
+		} else {
+			p.HTML = html
+		}
 		s.last = html
-		p.HTML = html
 	}
 	return p
+}
+
+// Resync returns the whole page, for a browser whose DOM no longer
+// matches what the session thinks it holds.
+func (s *Session) Resync() Patch {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return Patch{HTML: s.last}
 }
 
 var (
