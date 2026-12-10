@@ -25,7 +25,7 @@ func TestIsland(t *testing.T) {
 		t.Fatal(err)
 	}
 	s, _ := newSession(e, &planner{Days: []string{"mon", "tue"}})
-	html, err := s.renderRoot()
+	html, err := s.renderRoot(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}

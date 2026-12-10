@@ -22,6 +22,10 @@ type Session struct {
 	mu   sync.Mutex
 	last string // HTML the browser holds
 	js   []Command
+
+	comps map[string]*liveEntry // live components by identity path
+	byCID map[string]string     // DOM id -> path
+	nextC int
 }
 
 // Command is a client-side command a handler pushes with Push.
@@ -41,6 +45,9 @@ type Patch struct {
 	JS []Command `json:"js,omitempty"`
 	// Error is the visitor-safe text of a failed event.
 	Error string `json:"error,omitempty"`
+	// C is the live component the patch is for: HTML replaces its
+	// element, and Ops address paths from it. Empty for the page.
+	C string `json:"c,omitempty"`
 }
 
 type sessionKey struct{}
@@ -49,7 +56,7 @@ func newSession(e *Engine, page any) (*Session, error) {
 	if reflect.TypeOf(page).Kind() != reflect.Pointer {
 		return nil, fmt.Errorf("page %T must be a pointer", page)
 	}
-	return &Session{e: e, id: newID(), page: page}, nil
+	return &Session{e: e, id: newID(), page: page, comps: map[string]*liveEntry{}, byCID: map[string]string{}}, nil
 }
 
 // ID is the session's id, written into the page's root element.
@@ -58,10 +65,10 @@ func (s *Session) ID() string { return s.id }
 // Page is the session's page instance.
 func (s *Session) Page() any { return s.page }
 
-func (s *Session) renderRoot() (string, error) {
+func (s *Session) renderRoot(ctx context.Context) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	html, err := s.e.render(s.page)
+	html, err := s.e.renderPage(ctx, s, s.page)
 	if err != nil {
 		return "", err
 	}
@@ -83,21 +90,47 @@ func Push(ctx context.Context, cmd Command) {
 // Event runs the page's handler name with args, renders the page again
 // and returns what changed. Calls run one at a time.
 func (s *Session) Event(ctx context.Context, name string, args map[string]any) Patch {
+	return s.ComponentEvent(ctx, "", name, args)
+}
+
+// ComponentEvent runs handler name of the live component whose DOM id is
+// cid ("" for the page), renders that component again and returns what
+// changed in it.
+func (s *Session) ComponentEvent(ctx context.Context, cid, name string, args map[string]any) Patch {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.js = nil
 	ctx = context.WithValue(ctx, sessionKey{}, s)
+	target := s.page
+	var entry *liveEntry
+	path := ""
+	if cid != "" {
+		path = s.byCID[cid]
+		entry = s.comps[path]
+		if entry == nil {
+			return Patch{Error: s.e.errorText(&PublicError{Msg: "live: that component is gone; reload the page"})}
+		}
+		target = entry.inst.Interface()
+	}
 	var err error
 	if name == SetEvent {
 		field, _ := args["field"].(string)
-		err = setField(s.page, field, args["value"])
+		err = setField(target, field, args["value"])
 	} else {
-		err = s.call(ctx, name, args)
+		err = s.call(ctx, target, name, args)
 	}
 	if err != nil {
 		return Patch{Error: s.e.errorText(err), JS: s.js}
 	}
-	html, err := s.e.render(s.page)
+	if entry != nil {
+		p, err := s.componentPatch(ctx, path, entry)
+		if err != nil {
+			return Patch{Error: s.e.errorText(err), JS: s.js}
+		}
+		p.JS = s.js
+		return p
+	}
+	html, err := s.e.renderPage(ctx, s, s.page)
 	if err != nil {
 		return Patch{Error: s.e.errorText(err), JS: s.js}
 	}
@@ -111,6 +144,17 @@ func (s *Session) Event(ctx context.Context, name string, args map[string]any) P
 		s.last = html
 	}
 	return p
+}
+
+// drop forgets the live components under path that the last render of
+// path didn't reach.
+func (s *Session) drop(path string, seen map[string]bool) {
+	for p, en := range s.comps {
+		if strings.HasPrefix(p, path+"/") && !seen[p] {
+			delete(s.comps, p)
+			delete(s.byCID, en.cid)
+		}
+	}
 }
 
 // Resync returns the whole page, for a browser whose DOM no longer
@@ -130,22 +174,22 @@ var (
 // context.Context and at most one more argument, and returning nothing
 // or an error. A struct argument binds args by field name (or `live`
 // tag); any other argument takes the only value in args.
-func (s *Session) call(ctx context.Context, name string, args map[string]any) (err error) {
+func (s *Session) call(ctx context.Context, target any, name string, args map[string]any) (err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			err = fmt.Errorf("live: %s panicked: %v", name, r)
 		}
 	}()
 	if name == "" || !unicode.IsUpper(rune(name[0])) || reservedMethods[name] {
-		return &NoHandlerError{Name: name, Page: fmt.Sprintf("%T", s.page)}
+		return &NoHandlerError{Name: name, Page: fmt.Sprintf("%T", target)}
 	}
-	m := reflect.ValueOf(s.page).MethodByName(name)
+	m := reflect.ValueOf(target).MethodByName(name)
 	if !m.IsValid() {
-		return &NoHandlerError{Name: name, Page: fmt.Sprintf("%T", s.page)}
+		return &NoHandlerError{Name: name, Page: fmt.Sprintf("%T", target)}
 	}
 	mt := m.Type()
 	if !isHandler(mt) {
-		return &NoHandlerError{Name: name, Page: fmt.Sprintf("%T", s.page)}
+		return &NoHandlerError{Name: name, Page: fmt.Sprintf("%T", target)}
 	}
 	in := []reflect.Value{reflect.ValueOf(ctx)}
 	if pos, ok := args["$args"].([]any); ok {
@@ -187,7 +231,7 @@ func isHandler(mt reflect.Type) bool {
 		(mt.NumOut() == 0 || mt.NumOut() == 1 && mt.Out(0) == errType)
 }
 
-var reservedMethods = map[string]bool{"Mount": true, "Template": true, "Title": true}
+var reservedMethods = map[string]bool{"Mount": true, "Update": true, "Init": true, "Template": true, "Title": true}
 
 // NoHandlerError is an event naming no handler of the page.
 type NoHandlerError struct{ Name, Page string }

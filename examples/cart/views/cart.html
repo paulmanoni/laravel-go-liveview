@@ -1,0 +1,11 @@
+<h1>Cart</h1>
+<ul>
+{{range .Items}}
+  <li id="item-{{.ID}}">
+    <x-cart-item key="{{.ID}}" :item=".">
+      <button class="remove" @click="Remove(.ID)">Remove</button>
+    </x-cart-item>
+  </li>
+{{end}}
+</ul>
+<button id="add" @click="Add">Add item</button>

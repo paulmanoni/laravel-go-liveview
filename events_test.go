@@ -62,7 +62,7 @@ func TestEventAttrs(t *testing.T) {
 	// The page's handlers check out, and positional arguments convert.
 	e.Page(Proto(&todo{}))
 	s, _ := newSession(e, &todo{})
-	s.renderRoot()
+	s.renderRoot(context.Background())
 	if p := s.Event(context.Background(), "Search", map[string]any{"$args": []any{"pen"}}); p.Error != "" {
 		t.Fatal(p.Error)
 	}

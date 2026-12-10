@@ -102,6 +102,43 @@ var _ = live.Register[Button]()
 - A page file without `{{define}}` is the template of the page it is
   named after (`counter.html` is `Counter`'s).
 
+### Live components
+
+A component that embeds `live.LiveComponent` keeps its state in the
+session and handles its own events. An event re-renders that component
+alone.
+
+```go
+type CartItem struct {
+	live.LiveComponent
+	Item Product `live:",required"` // a prop: set by the parent
+	Qty  int                        // not passed: the instance's own state
+}
+
+func (c *CartItem) Mount(ctx context.Context) error { c.Qty = 1; return nil }
+func (c *CartItem) Inc(ctx context.Context) error   { c.Qty++; return nil }
+```
+
+```html
+<!-- components/cart_item.html -->
+<div class="line">{{.Item.Name}} × {{.Qty}} <button @click="Inc">+</button></div>
+```
+
+```html
+{{range .Items}}<x-cart-item key="{{.ID}}" :item="." />{{end}}
+```
+
+- `@click="Inc"` in its template calls `CartItem.Inc` on that instance.
+  Handlers are checked against the struct when templates load.
+- `Mount(ctx)` runs once, before the first render. `Update(ctx)` runs when
+  the parent passes props that differ from last time.
+- An instance is found again by its place in the page. Inside `{{range}}`
+  it needs a `key` (a load-time error says so). When its key or place
+  disappears, the instance is dropped.
+- Its template is one element. Events on its tag are refused: they belong
+  inside its template. Events in slot content still go to the caller.
+- `go run ./examples/cart` shows it.
+
 ## The live command
 
 ```shell

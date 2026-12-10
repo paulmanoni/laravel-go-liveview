@@ -2,7 +2,6 @@ package live
 
 import (
 	"bytes"
-	"context"
 	"fmt"
 	"html/template"
 	"io/fs"
@@ -84,9 +83,12 @@ func loadTemplates(fsys fs.FS, funcs ...template.FuncMap) (*template.Template, m
 	// attributes against it.
 	for i, f := range files {
 		cf := files2[f.tag]
-		src, root, err := injectRoot(f.name, f.src)
+		src, root, err := injectRoot(f.name, f.src, cf.ct.live)
 		if err != nil {
 			return nil, nil, fmt.Errorf("live: %w", err)
+		}
+		if cf.ct.live && root == "" {
+			return nil, nil, fmt.Errorf("live: %s: %s is a live component, so its template is one element (the one its updates replace); wrap it in one", f.name, cf.ct.typ.Name())
 		}
 		files[i].src, cf.rootTag = src, root
 	}
@@ -115,6 +117,12 @@ func loadTemplates(fsys fs.FS, funcs ...template.FuncMap) (*template.Template, m
 			b.nargs = bindUse
 			handlers[f.name] = append(handlers[f.name], b)
 		}
+		if f.tag != "" && files2[f.tag].ct.live {
+			// A live component's events are its own: check them now.
+			if err := checkUses(reflect.PointerTo(files2[f.tag].ct.typ), handlers[f.name]); err != nil {
+				return nil, nil, err
+			}
+		}
 		var body string
 		switch {
 		case f.tag != "":
@@ -138,10 +146,10 @@ func loadTemplates(fsys fs.FS, funcs ...template.FuncMap) (*template.Template, m
 // merge into it, and returns the element's tag name. With several root
 // elements and no attrs marker, it returns "": the component takes no
 // extra attributes.
-func injectRoot(file, src string) (string, string, error) {
+func injectRoot(file, src string, sole bool) (string, string, error) {
 	at, tag := -1, (*tagToken)(nil)
-	// An element marked attrs wins.
-	for i := 0; i < len(src); i++ {
+	// An element marked attrs wins, unless the root must be the sole one.
+	for i := 0; i < len(src) && !sole; i++ {
 		if strings.HasPrefix(src[i:], "{{") {
 			if k := strings.Index(src[i:], "}}"); k >= 0 {
 				i += k + 1
@@ -210,7 +218,7 @@ func injectRoot(file, src string) (string, string, error) {
 	var verbatim []string
 	for _, a := range tag.attrs {
 		switch {
-		case a.name == "attrs":
+		case a.name == "attrs" && !sole:
 		case strings.Contains(a.name, "{{"):
 			verbatim = append(verbatim, rawAttr(a))
 		case isEventAttr(a.name) || strings.HasPrefix(a.name, "bind:"):
@@ -301,6 +309,34 @@ type compiler struct {
 	binds    []handlerUse // bound fields, checked like handlers
 	slots    bytes.Buffer // {{define}}s of the file's slot contents
 	n        int
+	blocks   []string // open {{range}}/{{if}}/… at this point of the file
+	inSlot   int      // >0 while compiling slot contents
+}
+
+// inRange reports whether the compiler is inside a {{range}}.
+func (c *compiler) inRange() bool {
+	for _, b := range c.blocks {
+		if b == "range" {
+			return true
+		}
+	}
+	return false
+}
+
+// track follows block actions, to know when a tag sits in a {{range}}.
+func (c *compiler) track(action string) {
+	words := strings.Fields(strings.Trim(strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(action, "{{"), "}}")), "- "))
+	if len(words) == 0 {
+		return
+	}
+	switch words[0] {
+	case "range", "if", "with", "block", "define":
+		c.blocks = append(c.blocks, words[0])
+	case "end":
+		if len(c.blocks) > 0 {
+			c.blocks = c.blocks[:len(c.blocks)-1]
+		}
+	}
 }
 
 func line(src string, i int) int { return strings.Count(src[:i], "\n") + 1 }
@@ -318,6 +354,7 @@ func (c *compiler) compileAt(file, src string, offset int) (string, error) {
 			if k < 0 {
 				return "", fmt.Errorf("%s:%d: unclosed action", c.file, line(file, offset+i))
 			}
+			c.track(src[i : i+k+2])
 			out.WriteString(src[i : i+k+2])
 			i += k + 2
 		case strings.HasPrefix(src[i:], "<x-"):
@@ -369,6 +406,11 @@ func (c *compiler) compileAt(file, src string, offset int) (string, error) {
 			attrs, err := c.compileAttrs(tag, line(file, offset+i))
 			if err != nil {
 				return "", err
+			}
+			if c.inSlot > 0 {
+				// Slot contents sit in the component's DOM but belong to
+				// the caller: their events go to the caller's scope.
+				attrs = append(attrs, tagAttr{raw: "{{liveScopeAttr $}}"})
 			}
 			out.WriteString("<" + tag.name)
 			for _, a := range attrs {
@@ -477,7 +519,9 @@ func (c *compiler) call(file string, tag *tagToken, children string, childOffset
 		if err != nil {
 			return "", fmt.Errorf("%s:%d: <%s>: %v", c.file, line(file, childOffset+i), st.name, err)
 		}
+		c.inSlot++
 		body, err := c.compileAt(file, children[st.end:close], childOffset+st.end)
+		c.inSlot--
 		if err != nil {
 			return "", err
 		}
@@ -488,19 +532,32 @@ func (c *compiler) call(file string, tag *tagToken, children string, childOffset
 		if _, ok := ct.slots[""]; !ok {
 			return "", fmt.Errorf("%s:%d: <%s> has children, but %s has no Children live.Node field to put them in", c.file, ln, tag.name, ct.typ.Name())
 		}
+		c.inSlot++
 		compiled, err := c.compileAt(file, body, childOffset)
+		c.inSlot--
 		if err != nil {
 			return "", err
 		}
 		slots[""] = c.define(compiled)
 	}
 
+	if ct.live {
+		for _, a := range tag.attrs {
+			if isEventAttr(a.name) {
+				return "", fmt.Errorf("%s:%d: <%s %s>: %s is a live component, so its events are its own: handle them in its template", c.file, ln, tag.name, a.name, ct.typ.Name())
+			}
+		}
+	}
 	attrs, err := c.compileAttrs(tag, ln)
 	if err != nil {
 		return "", err
 	}
 	seen := map[string]bool{}
 	var args []string
+	hasKey := false
+	if c.inSlot > 0 && hasEventAttr(tag) {
+		args = append(args, strconv.Quote("$extra:lv-scope"), "(liveScope $)")
+	}
 	for _, a := range attrs {
 		key := a.name
 		dynamic := strings.HasPrefix(key, ":")
@@ -531,7 +588,9 @@ func (c *compiler) call(file string, tag *tagToken, children string, childOffset
 			continue
 		}
 		if key == "key" {
-			continue // identity of live components, used in a later step
+			hasKey = true
+			args = append(args, strconv.Quote("$key"), expr)
+			continue
 		}
 		if !validAttrName(key) {
 			return "", fmt.Errorf("%s:%d: <%s %s>: not an attribute a component passes on (inline script); use @%s", c.file, ln, tag.name, a.name, strings.TrimPrefix(strings.ToLower(key), "on"))
@@ -550,10 +609,15 @@ func (c *compiler) call(file string, tag *tagToken, children string, childOffset
 			return "", fmt.Errorf("%s:%d: <%s>: %s is required", c.file, ln, tag.name, name)
 		}
 	}
+	if ct.live && !hasKey && c.inRange() {
+		return "", fmt.Errorf("%s:%d: <%s> is a live component inside {{range}}: give it key=\"{{.ID}}\" (any value unique in the list) so each item keeps its state", c.file, ln, tag.name)
+	}
 	for _, s := range sortedKeys(slots) {
 		args = append(args, strconv.Quote("$slot:"+s), strconv.Quote(slots[s]))
 	}
-	return `{{template "x-` + name + `" (xnew . "` + name + `" ` + strings.Join(args, " ") + `)}}`, nil
+	c.n++
+	site := fmt.Sprintf("%s:%d", c.file, c.n)
+	return `{{template "x-` + name + `" (xnew $ . "` + name + `" ` + strconv.Quote(site) + ` ` + strings.Join(args, " ") + `)}}`, nil
 }
 
 func cmpOr(a, b string) string {
@@ -566,7 +630,7 @@ func cmpOr(a, b string) string {
 func (c *compiler) define(body string) string {
 	c.n++
 	name := fmt.Sprintf("slot:%s:%d", c.file, c.n)
-	fmt.Fprintf(&c.slots, "{{define %q}}%s{{end}}", name, body)
+	fmt.Fprintf(&c.slots, "{{define %q}}{{range slotDot $}}%s{{end}}{{end}}", name, body)
 	return name
 }
 
@@ -619,7 +683,7 @@ type tagToken struct {
 // may hold {{actions}}.
 func readTag(src string, i int) (*tagToken, error) {
 	j := i + 1
-	for j < len(src) && !isSpace(src[j]) && src[j] != '>' && !strings.HasPrefix(src[j:], "/>") {
+	for j < len(src) && !isSpace(src[j]) && src[j] != '>' && !strings.HasPrefix(src[j:], "/>") && !strings.HasPrefix(src[j:], "{{") {
 		j++
 	}
 	t := &tagToken{name: src[i+1 : j]}
@@ -760,62 +824,6 @@ func distance(a, b string) int {
 }
 
 // funcs are the component runtime: xnew builds a component for one use.
-func (s *templateSet) funcs() template.FuncMap {
-	return template.FuncMap{
-		"xnew": func(caller any, tag string, kv ...any) (any, error) {
-			ct := s.comps[tag]
-			if ct == nil {
-				return nil, fmt.Errorf("live: no component <x-%s>", tag)
-			}
-			v, err := ct.newInstance(context.Background())
-			if err != nil {
-				return nil, err
-			}
-			sv := v.Elem()
-			comp := v.Interface().(componentHolder).liveComponent()
-			for i := 0; i+1 < len(kv); i += 2 {
-				k := kv[i].(string)
-				val := kv[i+1]
-				switch {
-				case strings.HasPrefix(k, "$slot:"):
-					var buf bytes.Buffer
-					if err := s.t.ExecuteTemplate(&buf, val.(string), caller); err != nil {
-						return nil, err
-					}
-					sv.Field(ct.slots[strings.TrimPrefix(k, "$slot:")]).SetString(buf.String())
-				case strings.HasPrefix(k, "$extra:"):
-					name := strings.TrimPrefix(k, "$extra:")
-					comp.extra = append(comp.extra, attrKV{name, val})
-					if ct.attrs >= 0 {
-						f := sv.Field(ct.attrs)
-						if f.IsNil() {
-							f.Set(reflect.ValueOf(Attrs{}))
-						}
-						f.SetMapIndex(reflect.ValueOf(name), reflect.ValueOf(fmt.Sprint(val)))
-					}
-				default:
-					p := ct.props[k]
-					f := sv.Field(p.index)
-					if val == nil {
-						continue
-					}
-					rv := reflect.ValueOf(val)
-					if rv.Type().AssignableTo(f.Type()) {
-						f.Set(rv)
-						continue
-					}
-					cv, err := convert(f.Type(), val)
-					if err != nil {
-						return nil, fmt.Errorf("<x-%s %s>: a %s doesn't fit %s.%s, a %s", tag, k, rv.Type(), ct.typ.Name(), ct.typ.Field(p.index).Name, f.Type())
-					}
-					f.Set(cv)
-				}
-			}
-			return v.Interface(), nil
-		},
-	}
-}
-
 // renderAttrs renders the caller's fallthrough attributes over the
 // component's defaults: class is appended to, the rest replace. A true
 // value is a bare attribute; false and nil leave it out.

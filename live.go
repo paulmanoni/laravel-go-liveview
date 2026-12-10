@@ -16,7 +16,6 @@
 package live
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/base64"
@@ -167,16 +166,27 @@ func templateName(page any) string {
 	return strings.ToLower(rt.Name())
 }
 
+// render renders a page outside any session.
 func (e *Engine) render(page any) (string, error) {
+	return e.renderPage(context.Background(), nil, page)
+}
+
+// renderPage renders page; with a session, its live components keep
+// their instances, and the ones not rendered any more are dropped.
+func (e *Engine) renderPage(ctx context.Context, s *Session, page any) (string, error) {
 	t, err := e.templates()
 	if err != nil {
 		return "", err
 	}
-	var buf bytes.Buffer
-	if err := t.ExecuteTemplate(&buf, templateName(page), page); err != nil {
+	r := &renderPass{ctx: ctx, s: s, seen: map[string]bool{}, count: map[string]int{}}
+	html, err := e.execute(t, r, templateName(page), page, "", "")
+	if err != nil {
 		return "", err
 	}
-	return buf.String(), nil
+	if s != nil {
+		s.drop("", r.seen)
+	}
+	return html, nil
 }
 
 // Page returns the handler of a live page. newPage makes a fresh
@@ -201,7 +211,7 @@ func (e *Engine) Page(newPage func() any) http.Handler {
 			http.Error(w, "live: "+err.Error(), http.StatusInternalServerError)
 			return
 		}
-		html, err := s.renderRoot()
+		html, err := s.renderRoot(r.Context())
 		if err != nil {
 			http.Error(w, e.errorText(err), http.StatusInternalServerError)
 			return
@@ -322,11 +332,16 @@ func newID() string {
 // checkHandlers checks the @event handlers a page's template file names
 // against the page's methods.
 func (e *Engine) checkHandlers(page any) error {
-	uses := e.handlers[templateName(page)+".html"]
+	return checkUses(reflect.TypeOf(page), e.handlers[templateName(page)+".html"])
+}
+
+// checkUses checks a template's handler and bind uses against pt, a
+// pointer to the struct that handles them.
+func checkUses(pt reflect.Type, uses []handlerUse) error {
 	if len(uses) == 0 {
 		return nil
 	}
-	pt := reflect.TypeOf(page)
+	page := typeLabel(pt)
 	var methods []string
 	for i := 0; i < pt.NumMethod(); i++ {
 		if m := pt.Method(i); m.Type.NumIn() >= 2 && m.Type.In(1) == ctxType && !reservedMethods[m.Name] {
@@ -341,24 +356,31 @@ func (e *Engine) checkHandlers(page any) error {
 				for i := 0; i < pt.Elem().NumField(); i++ {
 					fields = append(fields, pt.Elem().Field(i).Name)
 				}
-				return fmt.Errorf("live: %s:%d: bind: %T has no field %s%s", u.file, u.line, page, u.name, didYouMean(u.name, fields))
+				return fmt.Errorf("live: %s:%d: bind: %s has no field %s%s", u.file, u.line, page, u.name, didYouMean(u.name, fields))
 			}
 			if !hasTagOption(f.Tag.Get("live"), "client") {
-				return fmt.Errorf("live: %s:%d: bind: %T.%s is not writable from the browser; tag it `live:\"client\"`", u.file, u.line, page, u.name)
+				return fmt.Errorf("live: %s:%d: bind: %s.%s is not writable from the browser; tag it `live:\"client\"`", u.file, u.line, page, u.name)
 			}
 			continue
 		}
 		m, ok := pt.MethodByName(u.name)
 		if !ok || reservedMethods[u.name] {
-			return fmt.Errorf("live: %s:%d: %T has no method %s%s", u.file, u.line, page, u.name, didYouMean(u.name, methods))
+			return fmt.Errorf("live: %s:%d: %s has no method %s%s", u.file, u.line, page, u.name, didYouMean(u.name, methods))
 		}
 		mt := m.Type // receiver first
 		if mt.NumIn() < 2 || mt.In(1) != ctxType || mt.NumOut() > 1 || mt.NumOut() == 1 && mt.Out(0) != errType {
-			return fmt.Errorf("live: %s:%d: %T.%s is not an event handler: it takes a context.Context first and returns nothing or an error", u.file, u.line, page, u.name)
+			return fmt.Errorf("live: %s:%d: %s.%s is not an event handler: it takes a context.Context first and returns nothing or an error", u.file, u.line, page, u.name)
 		}
 		if u.nargs >= 0 && u.nargs != mt.NumIn()-2 {
 			return fmt.Errorf("live: %s:%d: %s takes %d arguments, the template passes %d", u.file, u.line, u.name, mt.NumIn()-2, u.nargs)
 		}
 	}
 	return nil
+}
+
+func typeLabel(pt reflect.Type) string {
+	if pt.Kind() == reflect.Pointer {
+		return "*" + pt.Elem().String()
+	}
+	return pt.String()
 }

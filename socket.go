@@ -25,6 +25,7 @@ type clientMsg struct {
 	Ref  int            `json:"ref"`
 	S    string         `json:"s,omitempty"`
 	Name string         `json:"name,omitempty"`
+	C    string         `json:"c,omitempty"` // the live component, "" for the page
 	Args map[string]any `json:"args,omitempty"`
 }
 
@@ -88,7 +89,7 @@ func (e *Engine) serveSocket(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		evCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-		p := s.Event(evCtx, m.Name, m.Args)
+		p := s.ComponentEvent(evCtx, m.C, m.Name, m.Args)
 		cancel()
 		if err := wsjson.Write(ctx, c, serverMsg{T: "ok", Ref: m.Ref, Patch: p}); err != nil {
 			return
