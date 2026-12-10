@@ -1,2 +1,1 @@
-{{props "variant" "secondary"}}
-<button {{attrs "class" (print "btn btn-" .variant)}}>{{slot}}</button>
+<button class="btn btn-{{.Variant}}" type="button">{{.Children}}</button>

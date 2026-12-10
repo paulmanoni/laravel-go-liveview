@@ -37,6 +37,26 @@ func (c *Counter) SetStep(ctx context.Context, f struct{ Step string }) error {
 	return nil
 }
 
+// Card and Button are components: <x-card> and <x-button> in the views,
+// with templates in views/components/.
+type Card struct {
+	live.Component
+	Title    string `live:",required"`
+	Children live.Node
+	Footer   live.Node
+}
+
+type Button struct {
+	live.Component
+	Variant  string `default:"secondary"`
+	Children live.Node
+}
+
+var (
+	_ = live.Register[Card]()
+	_ = live.Register[Button]()
+)
+
 func main() {
 	sub, _ := fs.Sub(views, "views")
 	lv, err := live.New(live.Config{Templates: sub})

@@ -1,6 +1,5 @@
-{{props "title" ""}}
 <section class="card">
-  <h1>{{.title}}</h1>
-  {{slot}}
-  {{if hasSlot "footer"}}<footer>{{slot "footer"}}</footer>{{end}}
+  <h1>{{.Title}}</h1>
+  {{.Children}}
+  {{if .Footer}}<footer>{{.Footer}}</footer>{{end}}
 </section>
