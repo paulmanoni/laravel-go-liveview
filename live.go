@@ -68,6 +68,11 @@ type Config struct {
 
 	// Dev re-parses templates on every render.
 	Dev bool
+
+	// Owner names who a request comes from, such as a session id plus a
+	// user id. A page's socket joins only from a request with the same
+	// owner as the request that rendered it. Nil accepts any owner.
+	Owner func(r *http.Request) string
 }
 
 // LayoutData is what the layout template receives.
@@ -97,6 +102,7 @@ type Engine struct {
 
 type pendingSession struct {
 	s       *Session
+	owner   string
 	expires time.Time
 }
 
@@ -189,7 +195,7 @@ func (e *Engine) Page(newPage func() any) http.Handler {
 			http.Error(w, e.errorText(err), http.StatusInternalServerError)
 			return
 		}
-		e.pending.Store(s.id, &pendingSession{s: s, expires: time.Now().Add(e.cfg.SessionTTL)})
+		e.pending.Store(s.id, &pendingSession{s: s, owner: e.owner(r), expires: time.Now().Add(e.cfg.SessionTTL)})
 		if err := e.writeDocument(w, page, html); err != nil {
 			http.Error(w, e.errorText(err), http.StatusInternalServerError)
 		}
@@ -224,16 +230,42 @@ func titleOf(page any) string {
 	return ""
 }
 
-func (e *Engine) take(id string) *Session {
-	v, ok := e.pending.LoadAndDelete(id)
+func (e *Engine) owner(r *http.Request) string {
+	if e.cfg.Owner == nil {
+		return ""
+	}
+	return e.cfg.Owner(r)
+}
+
+// take hands a rendered page's session to the socket of r, once, when r
+// comes from the page's owner.
+func (e *Engine) take(id string, r *http.Request) *Session {
+	v, ok := e.pending.Load(id)
 	if !ok {
 		return nil
 	}
 	p := v.(*pendingSession)
-	if time.Now().After(p.expires) {
+	if p.owner != e.owner(r) {
+		return nil
+	}
+	if !e.pending.CompareAndDelete(id, v) || time.Now().After(p.expires) {
 		return nil
 	}
 	return p.s
+}
+
+// Proto returns a constructor that copies page, a pointer to a struct,
+// for each visitor: Page(Proto(&Counter{Step: 1})).
+func Proto(page any) func() any {
+	v := reflect.ValueOf(page)
+	if v.Kind() != reflect.Pointer || v.Elem().Kind() != reflect.Struct {
+		panic(fmt.Sprintf("live: Proto(%T): want a pointer to a struct", page))
+	}
+	return func() any {
+		c := reflect.New(v.Elem().Type())
+		c.Elem().Set(v.Elem())
+		return c.Interface()
+	}
 }
 
 func (e *Engine) sweep() {

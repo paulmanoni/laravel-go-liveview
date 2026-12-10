@@ -1,0 +1,158 @@
+// Package livelaravel installs live pages in a go.laravel.com app: added
+// once in Options.Packages, it serves the live runtime under /_live,
+// takes Debug from the app's config, runs every page and event through
+// the web middleware (sessions, auth, services on the context) and binds
+// each page's socket to the browser session that rendered it.
+//
+//	lv := livelaravel.New(livelaravel.Config{Templates: os.DirFS("resources/views/live")})
+//
+//	laravel.Run(laravel.Options{
+//		Packages: []laravel.Package{lv},
+//		Routes: laravel.Routes{Web: func(route *routing.Router, cfg *config.Config) {
+//			lv.Routes(route).Get("/counter", &Counter{}).Name("counter")
+//		}},
+//	})
+package livelaravel
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"reflect"
+	"strings"
+	"sync"
+	"unicode"
+
+	live "github.com/paulmanoni/laravel-go-liveview"
+	"go.laravel.com"
+	"go.laravel.com/config"
+	"go.laravel.com/routing"
+	"go.laravel.com/session"
+	"go.laravel.com/web"
+)
+
+// Config is the engine's configuration. Prefix defaults to "/_live";
+// Dev follows the app's Debug setting unless set; Owner defaults to the
+// framework session's id plus the signed-in user's id.
+type Config = live.Config
+
+// Package is the live pages package of a go.laravel.com app.
+type Package struct {
+	cfg Config
+
+	once   sync.Once
+	engine *live.Engine
+	err    error
+}
+
+// New returns the package. Templates are parsed when the app registers it.
+func New(cfg Config) *Package { return &Package{cfg: cfg} }
+
+type requestKey struct{}
+
+// Request is the framework's request of a page's Mount or event context:
+// its session, its user, its route parameters.
+func Request(ctx context.Context) *web.Request {
+	r, _ := ctx.Value(requestKey{}).(*web.Request)
+	return r
+}
+
+// Register implements laravel.Package.
+func (p *Package) Register(r *laravel.Registrar) error {
+	if c := r.Config(); c != nil && c.App.Debug {
+		p.cfg.Dev = true
+	}
+	if p.cfg.Owner == nil {
+		p.cfg.Owner = owner
+	}
+	if _, err := p.Engine(); err != nil {
+		return err
+	}
+	prefix := cmpOr(p.cfg.Prefix, "/_live")
+	r.Web(func(route *routing.Router, _ *config.Config) {
+		// No timeout: the socket is a long-lived stream, and the
+		// timeout's cleanup would flush the hijacked connection.
+		route.Any(strings.TrimSuffix(prefix, "/")+"/{path...}", p.handler(p.engine.Runtime())).
+			Name("live.runtime").Timeout(0)
+	})
+	return nil
+}
+
+// Engine is the package's live engine, for mounting pages outside the
+// framework's router or in tests.
+func (p *Package) Engine() (*live.Engine, error) {
+	p.once.Do(func() { p.engine, p.err = live.New(p.cfg) })
+	return p.engine, p.err
+}
+
+// handler serves h as a framework handler: the framework's request goes
+// on the context, and h writes straight to the connection, so the
+// socket can upgrade.
+func (p *Package) handler(h http.Handler) web.Handler {
+	wrapped := web.WrapHandler(h)
+	return func(r *web.Request) *web.Response {
+		return wrapped(r.WithContext(context.WithValue(r.Context(), requestKey{}, r)))
+	}
+}
+
+// owner is the default Config.Owner: the browser session, and the user
+// when one is signed in, so a sign-in or sign-out strands no page.
+func owner(r *http.Request) string {
+	wr := Request(r.Context())
+	if wr == nil {
+		return ""
+	}
+	s := wr.Session()
+	if s == nil {
+		return ""
+	}
+	uid := s.Get(session.UserIDKey)
+	return fmt.Sprintf("%s|%v", s.ID(), uid)
+}
+
+// Routes registers live pages on a framework router.
+type Routes struct {
+	pkg    *Package
+	router *routing.Router
+}
+
+// Routes returns the live page routes of router; Prefix, Name and
+// Middleware set on router apply to the pages.
+func (p *Package) Routes(router *routing.Router) *Routes {
+	return &Routes{pkg: p, router: router}
+}
+
+// Get routes a live page. page is a pointer to the page's struct, copied
+// for each visitor. The route is named after the struct (Counter is
+// "counter", OrderEdit "order-edit"); Name on the returned route
+// replaces it.
+func (r *Routes) Get(path string, page any) *routing.Route {
+	engine, err := r.pkg.Engine()
+	if err != nil {
+		panic(fmt.Sprintf("livelaravel: GET %s: %v", path, err))
+	}
+	return r.router.Get(path, r.pkg.handler(engine.Page(live.Proto(page)))).Name(routeName(page))
+}
+
+func routeName(page any) string {
+	t := reflect.TypeOf(page)
+	for t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	var b strings.Builder
+	rs := []rune(t.Name())
+	for i, c := range rs {
+		if unicode.IsUpper(c) && i > 0 && (unicode.IsLower(rs[i-1]) || i+1 < len(rs) && unicode.IsLower(rs[i+1])) {
+			b.WriteByte('-')
+		}
+		b.WriteRune(unicode.ToLower(c))
+	}
+	return b.String()
+}
+
+func cmpOr(a, b string) string {
+	if a != "" {
+		return a
+	}
+	return b
+}

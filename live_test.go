@@ -82,6 +82,26 @@ func TestEvent(t *testing.T) {
 	}
 }
 
+func TestOwner(t *testing.T) {
+	e, _ := New(Config{Templates: os.DirFS("testdata"), Owner: func(r *http.Request) string { return r.Header.Get("X-Owner") }})
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest("GET", "/", nil)
+	req.Header.Set("X-Owner", "alice")
+	e.Page(Proto(&counter{Count: 5})).ServeHTTP(rec, req)
+	id := regexp.MustCompile(`data-lv-session="([^"]+)"`).FindStringSubmatch(rec.Body.String())[1]
+	if !strings.Contains(rec.Body.String(), "<p>5</p>") {
+		t.Fatalf("proto state lost: %s", rec.Body)
+	}
+	other := httptest.NewRequest("GET", "/_live/ws", nil)
+	other.Header.Set("X-Owner", "mallory")
+	if e.take(id, other) != nil {
+		t.Fatal("another owner joined")
+	}
+	if e.take(id, req) == nil {
+		t.Fatal("owner couldn't join after a refused attempt")
+	}
+}
+
 func TestSocket(t *testing.T) {
 	e := engine(t)
 	mux := http.NewServeMux()

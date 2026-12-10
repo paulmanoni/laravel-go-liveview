@@ -1,0 +1,124 @@
+package livelaravel_test
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/cookiejar"
+	"net/http/httptest"
+	"os"
+	"regexp"
+	"strings"
+	"testing"
+
+	"github.com/coder/websocket"
+	"github.com/coder/websocket/wsjson"
+	livelaravel "github.com/paulmanoni/laravel-go-liveview/laravel"
+	"go.laravel.com"
+	"go.laravel.com/config"
+	"go.laravel.com/laraveltest"
+	"go.laravel.com/routing"
+)
+
+type Order struct {
+	ID  string
+	Qty int
+}
+
+func (o *Order) Mount(ctx context.Context, r *http.Request) error {
+	o.ID = r.PathValue("order")
+	if livelaravel.Request(ctx) == nil {
+		panic("no framework request on the mount context")
+	}
+	return nil
+}
+
+func (o *Order) Add(ctx context.Context, n int) error {
+	if livelaravel.Request(ctx) == nil {
+		panic("no framework request on the event context")
+	}
+	o.Qty += n
+	return nil
+}
+
+func app(t *testing.T) *httptest.Server {
+	t.Helper()
+	lv := livelaravel.New(livelaravel.Config{Templates: os.DirFS("testdata")})
+	a, err := laravel.New(laravel.Options{
+		Config:   laraveltest.Config(),
+		Env:      config.NewEnv(nil),
+		Packages: []laravel.Package{lv},
+		Routes: laravel.Routes{Web: func(route *routing.Router, _ *config.Config) {
+			lv.Routes(route).Get("/orders/{order}", &Order{})
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { a.Close() })
+	names := map[string]bool{}
+	for _, r := range a.Routes() {
+		names[r.Name] = true
+	}
+	if !names["order"] {
+		t.Fatalf("no route named order: %v", names)
+	}
+	srv := httptest.NewServer(a)
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func TestPageAndSocket(t *testing.T) {
+	srv := app(t)
+	jar, _ := cookiejar.New(nil)
+	client := &http.Client{Jar: jar}
+	res, err := client.Get(srv.URL + "/orders/42")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(res.Body)
+	res.Body.Close()
+	if res.StatusCode != 200 || !strings.Contains(string(body), "Order 42") || !strings.Contains(string(body), "/_live/live.js") {
+		t.Fatalf("page %d: %s", res.StatusCode, body)
+	}
+	sid := regexp.MustCompile(`data-lv-session="([^"]+)"`).FindStringSubmatch(string(body))[1]
+
+	js, err := client.Get(srv.URL + "/_live/live.js")
+	if err != nil || js.StatusCode != 200 {
+		t.Fatalf("live.js: %v %v", js.StatusCode, err)
+	}
+	js.Body.Close()
+
+	ctx := context.Background()
+	ws := "ws" + strings.TrimPrefix(srv.URL, "http") + "/_live/ws"
+
+	// A browser without the page's session cookie can't take it over.
+	stranger, _, err := websocket.Dial(ctx, ws, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reply map[string]any
+	_ = wsjson.Write(ctx, stranger, map[string]any{"t": "join", "s": sid})
+	if err := wsjson.Read(ctx, stranger, &reply); err != nil || reply["t"] != "reload" {
+		t.Fatalf("stranger joined: %v %v", reply, err)
+	}
+	stranger.CloseNow()
+
+	c, _, err := websocket.Dial(ctx, ws, &websocket.DialOptions{HTTPClient: client})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.CloseNow()
+	_ = wsjson.Write(ctx, c, map[string]any{"t": "join", "s": sid})
+	if err := wsjson.Read(ctx, c, &reply); err != nil || reply["t"] != "ok" {
+		t.Fatalf("join: %v %v", reply, err)
+	}
+	_ = wsjson.Write(ctx, c, map[string]any{"t": "event", "ref": 1, "name": "Add", "args": map[string]any{"n": "2"}})
+	if err := wsjson.Read(ctx, c, &reply); err != nil || reply["error"] != nil {
+		t.Fatalf("event: %v %v", reply, err)
+	}
+	if got := fmt.Sprint(reply["ops"]); got != "[[t [1 0] 2]]" {
+		t.Fatalf("event reply: %v", reply)
+	}
+}

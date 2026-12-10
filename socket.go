@@ -57,7 +57,7 @@ func (e *Engine) serveSocket(w http.ResponseWriter, r *http.Request) {
 		c.Close(websocket.StatusPolicyViolation, "expected join")
 		return
 	}
-	s := e.take(join.S)
+	s := e.take(join.S, r)
 	if s == nil {
 		_ = wsjson.Write(ctx, c, serverMsg{T: "reload", Ref: join.Ref})
 		c.Close(websocket.StatusNormalClosure, "session expired")
