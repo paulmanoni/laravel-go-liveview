@@ -54,11 +54,11 @@ func (c *Counter) Reset(ctx context.Context) error { c.Total = 0; return nil }
 
 func main() {
 	sub, _ := fs.Sub(views, "views")
-	lv := livelaravel.New(livelaravel.Config{Templates: sub})
 	laravel.Run(laravel.Options{
-		Packages: []laravel.Package{lv},
+		// An app's templates default to resources/views/live: New() is enough.
+		Packages: []laravel.Package{livelaravel.New(livelaravel.Config{Templates: sub})},
 		Routes: laravel.Routes{Web: func(route *routing.Router, _ *config.Config) {
-			lv.Routes(route).Get("/", &Counter{})
+			livelaravel.Live("/", &Counter{})
 		}},
 	})
 }
