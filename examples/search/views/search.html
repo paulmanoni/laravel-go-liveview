@@ -1,0 +1,8 @@
+<main>
+  <input id="q" placeholder="Search users" bind:value.debounce.150ms="Query">
+  <label><input id="active" type="checkbox" bind:checked="ActiveOnly"> Active only</label>
+  <select id="sort" bind:value="Sort"><option value="name">Name</option><option value="id">Newest</option></select>
+  <button @click="Reset">Reset</button>
+  <p id="count">{{len .Results}} users</p>
+  <ul>{{range .Results}}<li id="u{{.ID}}">{{.Name}}</li>{{end}}</ul>
+</main>

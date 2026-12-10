@@ -274,3 +274,85 @@ func splitCallAny(s string) (string, []string, bool, error) {
 	}
 	return s[:open], args, true, nil
 }
+
+// bindUse marks a handlerUse that is a bound field, not a handler.
+const bindUse = -2
+
+// bindAttrs compiles bind:value="Query" (and bind:checked="Done") on a
+// form field: the field renders with the value, and the browser writes
+// it back on input (on change with .lazy, or for checkboxes, radios and
+// selects). The field must be tagged live:"client".
+func (c *compiler) bindAttrs(t *tagToken, a tagAttr, ln int) ([]tagAttr, error) {
+	parts := strings.Split(strings.TrimPrefix(a.name, "bind:"), ".")
+	prop := parts[0]
+	if prop != "value" && prop != "checked" {
+		return nil, fmt.Errorf("%s:%d: %s: bind value or checked%s", c.file, ln, a.name, didYouMean(prop, []string{"value", "checked"}))
+	}
+	tag := strings.ToLower(t.name)
+	if tag != "input" && tag != "textarea" && tag != "select" {
+		return nil, fmt.Errorf("%s:%d: <%s %s>: bind works on input, textarea and select", c.file, ln, t.name, a.name)
+	}
+	field := strings.TrimSpace(a.value)
+	for i, r := range field {
+		if !(unicode.IsLetter(r) || r == '_' || i > 0 && unicode.IsDigit(r)) {
+			return nil, fmt.Errorf("%s:%d: %s=%q: name a field of the page, like %s=\"Query\"", c.file, ln, a.name, field, a.name)
+		}
+	}
+	if field == "" || !unicode.IsUpper(rune(field[0])) {
+		return nil, fmt.Errorf("%s:%d: %s=%q: name an exported field of the page", c.file, ln, a.name, field)
+	}
+	var mods []string
+	for i := 1; i < len(parts); i++ {
+		switch m := parts[i]; m {
+		case "lazy":
+			mods = append(mods, m)
+		case "debounce", "throttle":
+			ms := "300"
+			if i+1 < len(parts) && strings.HasSuffix(parts[i+1], "ms") {
+				ms = strings.TrimSuffix(parts[i+1], "ms")
+				i++
+			}
+			if _, err := strconv.Atoi(ms); err != nil {
+				return nil, fmt.Errorf("%s:%d: %s: %q is not a duration like 300ms", c.file, ln, a.name, parts[i])
+			}
+			mods = append(mods, m+":"+ms)
+		default:
+			return nil, fmt.Errorf("%s:%d: %s: no modifier %q%s", c.file, ln, a.name, m, didYouMean(m, []string{"lazy", "debounce", "throttle"}))
+		}
+	}
+	c.binds = append(c.binds, handlerUse{name: field, file: c.file, line: ln})
+	out := []tagAttr{
+		{name: "lv-bind", value: field, hasValue: true},
+		{name: "lv-bind-value", value: "{{." + field + "}}", hasValue: true},
+	}
+	if len(mods) > 0 {
+		out = append(out, tagAttr{name: "lv-bind-mods", value: strings.Join(mods, " "), hasValue: true})
+	}
+	switch {
+	case prop == "checked":
+		out = append(out, tagAttr{raw: "{{if ." + field + "}}checked{{end}}"})
+	case tag == "input" && !hasAttrNamed(t, "value") && !isChoice(t):
+		out = append(out, tagAttr{name: "value", value: "{{." + field + "}}", hasValue: true})
+	}
+	return out, nil
+}
+
+func hasAttrNamed(t *tagToken, name string) bool {
+	for _, a := range t.attrs {
+		if a.name == name {
+			return true
+		}
+	}
+	return false
+}
+
+// isChoice reports a radio or checkbox input, whose value attribute is
+// its own and not the bound field's.
+func isChoice(t *tagToken) bool {
+	for _, a := range t.attrs {
+		if a.name == "type" && (a.value == "radio" || a.value == "checkbox") {
+			return true
+		}
+	}
+	return false
+}

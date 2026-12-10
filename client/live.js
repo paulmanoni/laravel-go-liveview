@@ -54,10 +54,42 @@
         return;
       }
       if (!apply(root, msg)) send({ t: "resync" });
+      syncBinds(root);
       settle(root, msg.ref);
       mountIslands(root);
     };
     ws.onclose = () => root.classList.remove("lv-connected");
+
+    // bind:value / bind:checked: write the field back as the user types.
+    for (const domType of ["input", "change"]) {
+      root.addEventListener(domType, (ev) => {
+        const el = ev.target.closest("[lv-bind]");
+        if (!el || !root.contains(el)) return;
+        const mods = (el.getAttribute("lv-bind-mods") || "").split(" ").filter(Boolean);
+        const onChange = mods.includes("lazy") || el.type === "checkbox" || el.type === "radio" || el.tagName === "SELECT";
+        if ((domType === "change") !== onChange) return;
+        if (el.type === "radio" && !el.checked) return;
+        const fire = () => {
+          let value = el.value;
+          if (el.type === "checkbox") value = el.checked;
+          else if (el.tagName === "SELECT" && el.multiple) value = [...el.selectedOptions].map((o) => o.value);
+          send({ t: "event", name: "$set", args: { field: el.getAttribute("lv-bind"), value } });
+        };
+        const timed = mods.find((m) => m.startsWith("debounce:") || m.startsWith("throttle:"));
+        if (!timed) return fire();
+        const [kind, ms] = timed.split(":");
+        const t = timers.get(el) || {};
+        timers.set(el, t);
+        if (kind === "debounce") {
+          clearTimeout(t.bind);
+          t.bind = setTimeout(fire, +ms);
+        } else if (!t.bind || Date.now() - t.bind >= +ms) {
+          t.bind = Date.now();
+          fire();
+        }
+      });
+    }
+    syncBinds(root);
 
     const busy = new Map(); // ref -> element
     root.lvBusy = busy;
@@ -113,6 +145,22 @@
           fire();
         }
       });
+    }
+  }
+
+  // syncBinds sets bound fields to the server's value, except the one
+  // the user is typing in.
+  function syncBinds(root) {
+    for (const el of root.querySelectorAll("[lv-bind]")) {
+      if (el === document.activeElement && el.type !== "checkbox" && el.type !== "radio") continue;
+      const v = el.getAttribute("lv-bind-value");
+      if (el.type === "checkbox") el.checked = v === "true";
+      else if (el.type === "radio") el.checked = el.value === v;
+      else if (el.tagName === "SELECT" && el.multiple) {
+        let vals = [];
+        try { vals = JSON.parse(v); } catch (e) { vals = v.replace(/^\[|\]$/g, "").split(" "); }
+        for (const o of el.options) o.selected = vals.includes(o.value);
+      } else if (el.value !== v) el.value = v;
     }
   }
 

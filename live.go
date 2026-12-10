@@ -334,6 +334,20 @@ func (e *Engine) checkHandlers(page any) error {
 		}
 	}
 	for _, u := range uses {
+		if u.nargs == bindUse {
+			f, ok := pt.Elem().FieldByName(u.name)
+			if !ok || len(f.Index) != 1 {
+				var fields []string
+				for i := 0; i < pt.Elem().NumField(); i++ {
+					fields = append(fields, pt.Elem().Field(i).Name)
+				}
+				return fmt.Errorf("live: %s:%d: bind: %T has no field %s%s", u.file, u.line, page, u.name, didYouMean(u.name, fields))
+			}
+			if !hasTagOption(f.Tag.Get("live"), "client") {
+				return fmt.Errorf("live: %s:%d: bind: %T.%s is not writable from the browser; tag it `live:\"client\"`", u.file, u.line, page, u.name)
+			}
+			continue
+		}
 		m, ok := pt.MethodByName(u.name)
 		if !ok || reservedMethods[u.name] {
 			return fmt.Errorf("live: %s:%d: %T has no method %s%s", u.file, u.line, page, u.name, didYouMean(u.name, methods))
