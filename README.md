@@ -47,13 +47,15 @@ laravel.Options{
 }
 ```
 
+Run it with `laravel live:dev`, which is `laravel dev` with your
+components registered (no generated files, no `live` install).
+
 Inside `route.Prefix` or `route.Group`, use
 `route.Get("/orders/{order}", livelaravel.Page(&OrderShow{}))`, since
 `Live` routes at the top of the web routes.
 
 `go run ./laravel/example serve` runs it (with an `APP_KEY`; open
-`http://localhost:8000`). Components go in `resources/views/live/components/`,
-and `live dev` runs `laravel dev` with them registered. Pages are the framework's
+`http://localhost:8000`). Components go in `resources/views/live/components/`. Pages are the framework's
 routes (`.Name`, `.Middleware`, `route:list`), pages and events run
 through the web middleware, `livelaravel.Request(ctx)` is the framework
 request (session, user), and a page's socket joins only from the browser
@@ -160,8 +162,9 @@ go install github.com/paulmanoni/laravel-go-liveview/cmd/live@latest
 live dev
 ```
 
-- `live dev` runs `laravel dev` in a go.laravel.com app (with the overlay
-  in `GOFLAGS`, so every rebuild sees it), or builds and restarts your
+- `live dev` runs `laravel dev` in a go.laravel.com app (the package's
+  `laravel live:dev` does the same), with the overlay
+  in `GOFLAGS` so every rebuild sees it, or builds and restarts your
   app on save otherwise.
 - `live build`, `run`, `test`, `vet`, `install` and `list` run the same go
   command with `-overlay`. `live overlay` prints the overlay file, for
