@@ -241,20 +241,12 @@ func (s *templateSet) xnew(root, dot any, tag, site string, kv ...any) (any, err
 		switch {
 		case entry.fresh:
 			entry.fresh = false
-			if m, ok := v.Interface().(interface {
-				Mount(context.Context) error
-			}); ok {
-				if err := m.Mount(withSession(r.ctx, r.s)); err != nil {
-					return nil, err
-				}
+			if err := callHook(v, "Mount", withSession(r.ctx, r.s), nil); err != nil {
+				return nil, err
 			}
 		case !reflect.DeepEqual(props, entry.props):
-			if u, ok := v.Interface().(interface {
-				Update(context.Context) error
-			}); ok {
-				if err := u.Update(withSession(r.ctx, r.s)); err != nil {
-					return nil, err
-				}
+			if err := callHook(v, "Update", withSession(r.ctx, r.s), nil); err != nil {
+				return nil, err
 			}
 		}
 		entry.props = props

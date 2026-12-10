@@ -147,6 +147,9 @@ func describe(t reflect.Type) (*componentType, error) {
 	if t.Kind() != reflect.Struct {
 		return nil, fmt.Errorf("live: Register[%s]: a component is a struct", t)
 	}
+	if err := checkHooks(reflect.PointerTo(t), false); err != nil {
+		return nil, err
+	}
 	ct := &componentType{tag: kebab(t.Name()), typ: t, props: map[string]propField{}, slots: map[string]int{}, attrs: -1}
 	embeds := false
 	for i := 0; i < t.NumField(); i++ {
@@ -226,10 +229,7 @@ func (ct *componentType) newInstance(ctx context.Context) (reflect.Value, error)
 			return v, err
 		}
 	}
-	if in, ok := v.Interface().(interface{ Init() }); ok {
-		in.Init()
-	}
-	return v, nil
+	return v, callHook(v, "Init", ctx, nil)
 }
 
 // kebab turns CartItem into cart-item and HTMLView into html-view.

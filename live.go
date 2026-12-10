@@ -32,7 +32,8 @@ import (
 )
 
 // Mounter is implemented by a page that loads its state from the
-// request before the first render.
+// request before the first render. Mount may leave out the context, the
+// request or the error: see hooks.
 type Mounter interface {
 	Mount(ctx context.Context, r *http.Request) error
 }
@@ -197,16 +198,17 @@ func (e *Engine) renderPage(ctx context.Context, s *Session, page any) (string, 
 // Page panics when the page's template names an @event handler the page
 // doesn't have, or calls one with the wrong number of arguments.
 func (e *Engine) Page(newPage func() any) http.Handler {
+	if err := checkHooks(reflect.TypeOf(newPage()), true); err != nil {
+		panic(err)
+	}
 	if err := e.checkHandlers(newPage()); err != nil {
 		panic(err)
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		page := newPage()
-		if m, ok := page.(Mounter); ok {
-			if err := m.Mount(r.Context(), r); err != nil {
-				http.Error(w, e.errorText(err), statusOf(err))
-				return
-			}
+		if err := callHook(reflect.ValueOf(page), "Mount", r.Context(), r); err != nil {
+			http.Error(w, e.errorText(err), statusOf(err))
+			return
 		}
 		s, err := newSession(e, page)
 		if err != nil {
