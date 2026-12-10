@@ -21,7 +21,12 @@ type xattr struct {
 func (a xattr) prop() string { return strings.TrimPrefix(a.name, ":") }
 
 // scanTags finds the component tags of a template, skipping {{actions}}.
-func scanTags(src string) []xtag {
+func scanTags(src string) []xtag { return scanTagsOf(src, false) }
+
+// scanAllTags finds every element tag of a template.
+func scanAllTags(src string) []xtag { return scanTagsOf(src, true) }
+
+func scanTagsOf(src string, all bool) []xtag {
 	var out []xtag
 	for i := 0; i < len(src); i++ {
 		if strings.HasPrefix(src[i:], "{{") {
@@ -31,7 +36,10 @@ func scanTags(src string) []xtag {
 			}
 			return out
 		}
-		if src[i] != '<' || !strings.HasPrefix(src[i+1:], "x-") {
+		if src[i] != '<' || i+1 >= len(src) {
+			continue
+		}
+		if all && !(src[i+1] >= 'a' && src[i+1] <= 'z' || src[i+1] >= 'A' && src[i+1] <= 'Z') || !all && !strings.HasPrefix(src[i+1:], "x-") {
 			continue
 		}
 		t := xtag{start: i, nameAt: i + 1}
