@@ -133,6 +133,8 @@ func loadTemplates(fsys fs.FS, funcs ...template.FuncMap) (*template.Template, m
 		}
 		var body string
 		switch {
+		case f.tag != "" && files2[f.tag].ct.live:
+			body = `{{define "x-` + f.tag + `"}}{{lvC $}}` + strings.TrimSpace(out) + `{{lvE}}{{end}}`
 		case f.tag != "":
 			body = `{{define "x-` + f.tag + `"}}` + strings.TrimSpace(out) + `{{end}}`
 		case strings.Contains(f.src, "{{define"):
@@ -144,6 +146,9 @@ func loadTemplates(fsys fs.FS, funcs ...template.FuncMap) (*template.Template, m
 		if _, err := t.New(f.name).Parse(body); err != nil {
 			return nil, nil, fmt.Errorf("live: %s: %w", f.name, err)
 		}
+	}
+	if err := prepare(t); err != nil {
+		return nil, nil, fmt.Errorf("live: %w", err)
 	}
 	set.t = t
 	return t, handlers, nil

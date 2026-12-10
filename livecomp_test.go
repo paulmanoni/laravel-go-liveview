@@ -80,20 +80,25 @@ func TestLiveComponents(t *testing.T) {
 		}
 	}
 
-	// An event on c2 runs on that instance and patches only it.
+	b := newBrowser()
+	b.apply(t, s.Render().Trees)
+
+	// An event on c2 runs on that instance and patches only its tree.
 	p := s.ComponentEvent(context.Background(), "c2", "Inc", nil)
-	if p.Error != "" || p.C != "c2" || len(p.Ops) != 1 {
-		t.Fatalf("patch: %+v", p)
+	if p.Error != "" || len(p.Trees) != 1 || p.Trees[0].ID != "c2" || !strings.Contains(jsonOf(p.Trees), `"1"`) {
+		t.Fatalf("patch: %s %+v", jsonOf(p.Trees), p)
 	}
-	if op := p.Ops[0]; op[0] != "t" || op[2] != "1" {
-		t.Fatalf("op: %v", op)
-	}
-	if p := s.ComponentEvent(context.Background(), "c2", "Add", map[string]any{"$args": []any{10.0}}); p.Error != "" {
+	b.apply(t, p.Trees)
+	b.same(t, s)
+	p = s.ComponentEvent(context.Background(), "c2", "Add", map[string]any{"$args": []any{10.0}})
+	if p.Error != "" {
 		t.Fatal(p.Error)
 	}
-	if !strings.Contains(s.last, `b: <b>11</b>`) {
-		t.Fatalf("last not updated: %s", s.last)
+	b.apply(t, p.Trees)
+	if !strings.Contains(s.html(), `b: <b>11</b>`) {
+		t.Fatalf("not updated: %s", s.html())
 	}
+	b.same(t, s)
 
 	// A page render keeps the instance's state; a changed prop updates it.
 	page.Rows[1].Name = "B"
@@ -101,31 +106,41 @@ func TestLiveComponents(t *testing.T) {
 	if p.Error != "" {
 		t.Fatal(p.Error)
 	}
+	b.apply(t, p.Trees)
+	b.same(t, s)
 	st := s.comps[s.byCID["c2"]].inst.Interface().(*Stepper)
 	if st.N != 11 || st.Label != "B" || st.Mounted != 1 || st.Updated != 1 {
 		t.Fatalf("state: %+v", st)
 	}
-	if !strings.Contains(s.last, `B: <b>11</b>`) {
-		t.Fatalf("page render: %s", s.last)
+	if !strings.Contains(s.html(), `B: <b>11</b>`) {
+		t.Fatalf("page render: %s", s.html())
 	}
 
 	// An emitted event runs the page's handler with its values, and the
 	// page renders; an event nobody handles renders the component only.
 	p = s.ComponentEvent(context.Background(), "c1", "Done", nil)
-	if p.Error != "" || p.C != "" || !strings.Contains(s.last, "<h1>a done</h1>") || !strings.Contains(s.last, "<p>0</p>") {
-		t.Fatalf("emit: %+v\n%s", p, s.last)
+	if p.Error != "" || len(p.Trees) == 0 || p.Trees[0].ID != "c0" || !strings.Contains(s.html(), "<h1>a done</h1>") || !strings.Contains(s.html(), "<p>0</p>") {
+		t.Fatalf("emit: %+v\n%s", p, s.html())
 	}
-	if p := s.ComponentEvent(context.Background(), "c1", "Shout", nil); p.Error != "" || p.C != "c1" {
-		t.Fatalf("unheard emit: %+v", p)
+	b.apply(t, p.Trees)
+	b.same(t, s)
+	p = s.ComponentEvent(context.Background(), "c1", "Shout", nil)
+	if p.Error != "" || len(p.Trees) > 1 || len(p.Trees) == 1 && p.Trees[0].ID != "c1" {
+		t.Fatalf("unheard emit: %s", jsonOf(p.Trees))
 	}
+	b.apply(t, p.Trees)
+	b.same(t, s)
 	if err := Emit(context.Background(), "x"); err == nil {
 		t.Fatal("Emit outside a handler")
 	}
 
 	// Removing a row unmounts its component.
-	if p := s.Event(context.Background(), "Drop", map[string]any{"$args": []any{2.0}}); p.Error != "" {
+	p = s.Event(context.Background(), "Drop", map[string]any{"$args": []any{2.0}})
+	if p.Error != "" {
 		t.Fatal(p.Error)
 	}
+	b.apply(t, p.Trees)
+	b.same(t, s)
 	if len(s.comps) != 1 || s.byCID["c2"] != "" {
 		t.Fatalf("not unmounted: %v", s.byCID)
 	}

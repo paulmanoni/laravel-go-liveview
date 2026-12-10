@@ -19,9 +19,10 @@ type Session struct {
 	id   string
 	page any
 
-	mu   sync.Mutex
-	last string // HTML the browser holds
-	js   []Command
+	mu    sync.Mutex
+	trees map[string]*tframe // each instance's last render tree; the page is c0
+	sh    *shadow            // what the browser holds
+	js    []Command
 
 	emits []emitted
 	comps map[string]*liveEntry // live components by identity path
@@ -36,19 +37,16 @@ type Command struct {
 	Arg    any    `json:"arg,omitempty"`
 }
 
-// Patch is the answer to an event.
+// Patch is the answer to an event: the render trees that changed, as
+// changes to the trees the browser holds.
 type Patch struct {
-	// HTML is the page's new markup, sent when it is smaller than Ops.
-	HTML string `json:"html,omitempty"`
-	// Ops are the DOM changes since the last reply.
-	Ops []Op `json:"ops,omitempty"`
+	// Trees has an entry per live instance whose tree changed, parents
+	// first; the page is "c0".
+	Trees []TreeEntry `json:"trees,omitempty"`
 	// JS are commands pushed while handling the event.
 	JS []Command `json:"js,omitempty"`
 	// Error is the visitor-safe text of a failed event.
 	Error string `json:"error,omitempty"`
-	// C is the live component the patch is for: HTML replaces its
-	// element, and Ops address paths from it. Empty for the page.
-	C string `json:"c,omitempty"`
 }
 
 type sessionKey struct{}
@@ -57,7 +55,7 @@ func newSession(e *Engine, page any) (*Session, error) {
 	if reflect.TypeOf(page).Kind() != reflect.Pointer {
 		return nil, fmt.Errorf("page %T must be a pointer", page)
 	}
-	return &Session{e: e, id: newID(), page: page, comps: map[string]*liveEntry{}, byCID: map[string]string{}}, nil
+	return &Session{e: e, id: newID(), page: page, comps: map[string]*liveEntry{}, byCID: map[string]string{}, trees: map[string]*tframe{}, sh: newShadow()}, nil
 }
 
 // ID is the session's id, written into the page's root element.
@@ -69,12 +67,66 @@ func (s *Session) Page() any { return s.page }
 func (s *Session) renderRoot(ctx context.Context) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	html, err := s.e.renderPage(ctx, s, s.page)
+	out, err := s.e.renderPage(ctx, s, s.page)
 	if err != nil {
 		return "", err
 	}
-	s.last = html
-	return s.wrap(html), nil
+	s.setPage(out)
+	return s.wrap(s.html()), nil
+}
+
+// setPage takes a page render's trees, and returns them in render order.
+func (s *Session) setPage(out string) (map[string]*tframe, []string) {
+	root, insts, order := parseTree(out)
+	insts["c0"] = root
+	order = append([]string{"c0"}, order...)
+	s.trees = insts
+	return insts, order
+}
+
+// setComponent takes a live component's render trees.
+func (s *Session) setComponent(out string) (map[string]*tframe, []string) {
+	_, insts, order := parseTree(out)
+	for id, t := range insts {
+		s.trees[id] = t
+	}
+	// Drop instances the page no longer reaches.
+	reach := map[string]bool{"c0": true}
+	var walk func(n any)
+	walk = func(n any) {
+		switch n := n.(type) {
+		case *tframe:
+			for _, d := range n.d {
+				walk(d)
+			}
+		case *tblock:
+			for _, it := range n.items {
+				walk(it)
+			}
+		case tref:
+			if !reach[string(n)] {
+				reach[string(n)] = true
+				walk(s.trees[string(n)])
+			}
+		}
+	}
+	walk(s.trees["c0"])
+	for id := range s.trees {
+		if !reach[id] {
+			delete(s.trees, id)
+		}
+	}
+	return insts, order
+}
+
+// html is the page's HTML as the session last rendered it.
+func (s *Session) html() string { return htmlOf(s.trees["c0"], s.trees) }
+
+// send is what changed for the browser in the trees of a render.
+func (s *Session) send(insts map[string]*tframe, order []string) []TreeEntry {
+	e := s.sh.entries(insts, order)
+	s.sh.forget()
+	return e
 }
 
 func (s *Session) wrap(html string) string {
@@ -163,27 +215,32 @@ func (s *Session) ComponentEvent(ctx context.Context, cid, name string, args map
 		entry = s.comps[path]
 	}
 	if entry != nil {
-		p, err := s.componentPatch(ctx, path, entry)
+		out, err := s.renderComponent(ctx, path, entry)
 		if err != nil {
 			return Patch{Error: s.e.errorText(err), JS: s.js}
 		}
-		p.JS = s.js
-		return p
+		return Patch{Trees: s.send(s.setComponent(out)), JS: s.js}
 	}
-	html, err := s.e.renderPage(ctx, s, s.page)
+	out, err := s.e.renderPage(ctx, s, s.page)
 	if err != nil {
 		return Patch{Error: s.e.errorText(err), JS: s.js}
 	}
-	p := Patch{JS: s.js}
-	if html != s.last {
-		if ops, ok := diffHTML(s.last, html); ok && opsSize(ops) < len(html) {
-			p.Ops = ops
-		} else {
-			p.HTML = html
-		}
-		s.last = html
+	return Patch{Trees: s.send(s.setPage(out)), JS: s.js}
+}
+
+// renderComponent renders one live component again.
+func (s *Session) renderComponent(ctx context.Context, path string, en *liveEntry) (string, error) {
+	t, err := s.e.templates()
+	if err != nil {
+		return "", err
 	}
-	return p
+	r := &renderPass{ctx: ctx, s: s, seen: map[string]bool{path: true}, count: map[string]int{}}
+	out, err := s.e.execute(t, r, "x-"+en.ct.tag, en.inst.Interface(), path, en.cid)
+	if err != nil {
+		return "", err
+	}
+	s.drop(path, r.seen)
+	return out, nil
 }
 
 type componentKey struct{}
@@ -222,12 +279,35 @@ func (s *Session) drop(path string, seen map[string]bool) {
 	}
 }
 
-// Resync returns the whole page, for a browser whose DOM no longer
-// matches what the session thinks it holds.
-func (s *Session) Resync() Patch {
+// Render returns every instance's whole tree, for a browser that joins
+// (or joins again): what it was sent before is forgotten.
+func (s *Session) Render() Patch {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return Patch{HTML: s.last}
+	s.sh = newShadow()
+	order := []string{"c0"}
+	seen := map[string]bool{"c0": true}
+	var walk func(n any)
+	walk = func(n any) {
+		switch n := n.(type) {
+		case *tframe:
+			for _, d := range n.d {
+				walk(d)
+			}
+		case *tblock:
+			for _, it := range n.items {
+				walk(it)
+			}
+		case tref:
+			if !seen[string(n)] {
+				seen[string(n)] = true
+				order = append(order, string(n))
+				walk(s.trees[string(n)])
+			}
+		}
+	}
+	walk(s.trees["c0"])
+	return Patch{Trees: s.sh.entries(s.trees, order)}
 }
 
 var (

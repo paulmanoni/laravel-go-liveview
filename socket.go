@@ -31,7 +31,7 @@ type clientMsg struct {
 
 // serverMsg is what the server answers.
 type serverMsg struct {
-	T   string `json:"t"` // "ok", "reload" or "error"
+	T   string `json:"t"` // "render" (every tree), "ok" (a patch) or "reload"
 	Ref int    `json:"ref"`
 	Patch
 }
@@ -74,7 +74,7 @@ func (e *Engine) serveSocket(w http.ResponseWriter, r *http.Request) {
 	// A dropped socket can join the session again within SessionTTL,
 	// from the same owner.
 	defer e.pending.Store(s.id, &pendingSession{s: s, owner: e.owner(r), expires: time.Now().Add(e.cfg.SessionTTL)})
-	if err := wsjson.Write(ctx, c, serverMsg{T: "ok", Ref: join.Ref}); err != nil {
+	if err := wsjson.Write(ctx, c, serverMsg{T: "render", Ref: join.Ref, Patch: s.Render()}); err != nil {
 		return
 	}
 	for {
@@ -83,7 +83,7 @@ func (e *Engine) serveSocket(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if m.T == "resync" {
-			if err := wsjson.Write(ctx, c, serverMsg{T: "ok", Ref: m.Ref, Patch: s.Resync()}); err != nil {
+			if err := wsjson.Write(ctx, c, serverMsg{T: "render", Ref: m.Ref, Patch: s.Render()}); err != nil {
 				return
 			}
 			continue
