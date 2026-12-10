@@ -48,14 +48,17 @@ laravel.Options{
 ```
 
 Run it with `laravel live:dev`, which is `laravel dev` with your
-components registered (no generated files, no `live` install).
+components registered (no generated files, no `live` install). It also
+rebuilds when a `.go` file under `resources/` changes, which `laravel dev`
+alone leaves to Vite.
 
 Inside `route.Prefix` or `route.Group`, use
 `route.Get("/orders/{order}", livelaravel.Page(&OrderShow{}))`, since
 `Live` routes at the top of the web routes.
 
 `go run ./laravel/example serve` runs it (with an `APP_KEY`; open
-`http://localhost:8000`). Components go in `resources/views/live/components/`. Pages are the framework's
+`http://localhost:8000`). A component's `.html` sits beside its `.go` struct
+(`resources/views/live/data.go` and `data.html`). Pages are the framework's
 routes (`.Name`, `.Middleware`, `route:list`), pages and events run
 through the web middleware, `livelaravel.Request(ctx)` is the framework
 request (session, user), and a page's socket joins only from the browser
@@ -77,7 +80,7 @@ var _ = live.Register[Button]()
 ```
 
 ```html
-<!-- components/button.html -->
+<!-- button.html, beside the Button struct -->
 <button class="btn btn-{{.Variant}}" type="button">{{.Children}}</button>
 ```
 
@@ -93,7 +96,8 @@ var _ = live.Register[Button]()
   overlay, without writing into your project. Use it in place of `go`:
   `live dev`, `live build`, `live test ./...`.
 - `Button` is `<x-button>` (`CartItem` is `<x-cart-item>`), and its
-  template is `components/button.html`, in any folder under `components/`.
+  template is `button.html`, in any folder (beside the struct, or under
+  `components/`). Other top-level templates are pages.
 - Props are exported fields, in kebab case (`MaxLen` is `max-len`).
   `default:"…"` sets a default, `live:",required"` makes one required, and
   an `Init()` method runs before props are set.

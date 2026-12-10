@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -37,6 +38,7 @@ func dev(o *overlay, args []string) error {
 		go func() { done <- c.Wait() }()
 		tick := time.NewTicker(300 * time.Millisecond)
 		defer tick.Stop()
+		last := unwatched(o.root)
 		for {
 			select {
 			case err := <-done:
@@ -45,8 +47,13 @@ func dev(o *overlay, args []string) error {
 				c.Process.Signal(s)
 				return <-done
 			case <-tick.C:
-				if _, err := o.refresh(); err != nil {
+				changed, err := o.refresh()
+				if err != nil {
 					fmt.Fprintln(os.Stderr, "live:", err)
+				}
+				if s := unwatched(o.root); changed || s != last {
+					last = s
+					nudge(o.root)
 				}
 			}
 		}
@@ -128,6 +135,24 @@ func withOverlay(env []string, file string) []string {
 	return append(out, "GOFLAGS="+strings.Join(keep, " "))
 }
 
+// unwatched summarizes the Go files under resources/, which laravel
+// dev's watcher skips (it leaves resources/ to Vite) though components
+// may keep their struct beside their template there.
+func unwatched(root string) string {
+	return stamp(filepath.Join(root, "resources"), ".go")
+}
+
+// nudge makes laravel dev rebuild, for a change its watcher can't see
+// (a Go file under resources/, or the overlay): it rewrites go.mod, a
+// watched file, with the same content.
+func nudge(root string) {
+	p := filepath.Join(root, "go.mod")
+	if b, err := os.ReadFile(p); err == nil {
+		os.WriteFile(p+".live", b, 0o644)
+		os.Rename(p+".live", p)
+	}
+}
+
 func usesLaravel(root string) bool {
 	b, err := os.ReadFile(filepath.Join(root, "go.mod"))
 	return err == nil && strings.Contains(string(b), "go.laravel.com")
@@ -135,7 +160,10 @@ func usesLaravel(root string) bool {
 
 // stamp summarizes the modification times of the files a rebuild
 // depends on: Go sources, go.mod/go.sum, .env and templates (embedded).
-func stamp(root string) string {
+func stamp(root string, exts ...string) string {
+	if len(exts) == 0 {
+		exts = []string{".go", ".html", ".mod", ".sum", ".env"}
+	}
 	var newest time.Time
 	n := 0
 	filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
@@ -149,12 +177,8 @@ func stamp(root string) string {
 			}
 			return nil
 		}
-		switch filepath.Ext(name) {
-		case ".go", ".html", ".mod", ".sum", ".env":
-		default:
-			if name != ".env" {
-				return nil
-			}
+		if !slices.Contains(exts, filepath.Ext(name)) {
+			return nil
 		}
 		n++
 		if info, err := d.Info(); err == nil && info.ModTime().After(newest) {

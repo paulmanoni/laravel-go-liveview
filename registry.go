@@ -12,7 +12,8 @@ import (
 )
 
 // Component is embedded by a stateless component: a struct whose fields
-// are its props and whose template is components/<name>.html.
+// are its props and whose template is <name>.html, beside it
+// or under components/.
 //
 //	type Button struct {
 //		live.Component

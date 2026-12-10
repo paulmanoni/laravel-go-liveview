@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"path"
 	"reflect"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -14,7 +15,10 @@ import (
 
 // Components are Go structs with a template each, used as tags:
 //
-//	components/card.html     <x-card title="Orders" class="wide">…</x-card>
+//	card.html     <x-card title="Orders" class="wide">…</x-card>
+//
+// card.html is the template of the Card struct: beside it, in any folder,
+// or under components/.
 //
 // The struct's fields are props, its Node fields slots (Children for the tag's children); the caller's
 // other attributes merge onto the template's root element (or the
@@ -32,8 +36,8 @@ type componentFile struct {
 	rootTag string // the element extra attributes land on; "" if none
 }
 
-// loadTemplates reads pages (*.html at the root) and the templates of
-// registered components (components/**/*.html), compiles component tags
+// loadTemplates reads pages (other *.html at the root) and the templates of
+// registered components (<name>.html anywhere, components/**/*.html), compiles component tags
 // and @event attributes, and parses the result.
 func loadTemplates(fsys fs.FS, funcs ...template.FuncMap) (*template.Template, map[string][]handlerUse, error) {
 	handlers := map[string][]handlerUse{}
@@ -48,11 +52,12 @@ func loadTemplates(fsys fs.FS, funcs ...template.FuncMap) (*template.Template, m
 	var files []file
 	files2 := map[string]*componentFile{}
 	paths := map[string]string{}
-	if err := fs.WalkDir(fsys, "components", func(p string, d fs.DirEntry, err error) error {
+	// A template named after a component struct (data.html for Data)
+	// is that component's, wherever it sits; so is any template under
+	// components/. Other top-level templates are pages.
+	var pages []string
+	if err := fs.WalkDir(fsys, ".", func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
-			if p == "components" {
-				return fs.SkipDir
-			}
 			return err
 		}
 		if d.IsDir() || path.Ext(p) != ".html" {
@@ -60,15 +65,22 @@ func loadTemplates(fsys fs.FS, funcs ...template.FuncMap) (*template.Template, m
 		}
 		// Folders only organize: the tag is the file's base name.
 		tag := strings.ReplaceAll(strings.TrimSuffix(path.Base(p), ".html"), "_", "-")
-		if prev, ok := paths[tag]; ok {
-			return fmt.Errorf("%s and %s are both <x-%s>; rename one", prev, p, tag)
-		}
-		paths[tag] = p
 		ct, ok := comps[tag]
-		if !ok {
+		inComponents := strings.HasPrefix(p, "components/")
+		switch {
+		case !ok && !inComponents:
+			if !strings.Contains(p, "/") {
+				pages = append(pages, p)
+			}
+			return nil
+		case !ok:
 			return fmt.Errorf("%s: no component struct for <x-%s>: define a struct embedding live.Component named %s and add var _ = live.Register[%s]() next to it (or build with the live command)",
 				p, tag, pascal(tag), pascal(tag))
 		}
+		if prev, dup := paths[tag]; dup {
+			return fmt.Errorf("%s and %s are both <x-%s>; rename one", prev, p, tag)
+		}
+		paths[tag] = p
 		src, err := fs.ReadFile(fsys, p)
 		if err != nil {
 			return err
@@ -93,10 +105,6 @@ func loadTemplates(fsys fs.FS, funcs ...template.FuncMap) (*template.Template, m
 		files[i].src, cf.rootTag = src, root
 	}
 
-	pages, err := fs.Glob(fsys, "*.html")
-	if err != nil {
-		return nil, nil, err
-	}
 	for _, p := range pages {
 		src, err := fs.ReadFile(fsys, p)
 		if err != nil {
@@ -107,7 +115,7 @@ func loadTemplates(fsys fs.FS, funcs ...template.FuncMap) (*template.Template, m
 	sort.Slice(files, func(i, j int) bool { return files[i].name < files[j].name })
 
 	for _, f := range files {
-		c := &compiler{file: f.name, comps: files2}
+		c := &compiler{file: f.name, comps: files2, pages: pages}
 		out, err := c.compile(f.src)
 		if err != nil {
 			return nil, nil, fmt.Errorf("live: %w", err)
@@ -305,6 +313,7 @@ var voidElements = map[string]bool{"area": true, "base": true, "br": true, "col"
 type compiler struct {
 	file     string
 	comps    map[string]*componentFile
+	pages    []string // page templates, for the hint on an unknown tag
 	handlers []handlerUse
 	binds    []handlerUse // bound fields, checked like handlers
 	slots    bytes.Buffer // {{define}}s of the file's slot contents
@@ -508,7 +517,11 @@ func (c *compiler) call(file string, tag *tagToken, children string, childOffset
 		for n := range c.comps {
 			names = append(names, "x-"+n)
 		}
-		return "", fmt.Errorf("%s:%d: <%s>: no component %q%s", c.file, ln, tag.name, name, didYouMean(tag.name, names))
+		hint := didYouMean(tag.name, names)
+		if slices.Contains(c.pages, name+".html") || slices.Contains(c.pages, strings.ReplaceAll(name, "-", "_")+".html") {
+			hint = fmt.Sprintf(" (%s.html has no component struct: define a struct %s embedding live.Component in Go, and run the app with laravel live:dev or the live command, or add var _ = live.Register[%s]())", name, pascal(name), pascal(name))
+		}
+		return "", fmt.Errorf("%s:%d: <%s>: no component %q%s", c.file, ln, tag.name, name, hint)
 	}
 	ct := cf.ct
 

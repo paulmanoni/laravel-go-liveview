@@ -182,3 +182,25 @@ func TestComponentRoot(t *testing.T) {
 		t.Errorf("got %v", err)
 	}
 }
+
+// A component's template may sit beside its struct instead of under
+// components/: the file named after a component struct is its template.
+func TestComponentBesideStruct(t *testing.T) {
+	got := renderPage(t, map[string]string{
+		"shop.html":         `<p>{{.Title}}</p><x-badge n="3" />`,
+		"badge.html":        `<i>{{.N}}</i>`,
+		"widgets/card.html": `<div>{{.Title}}{{.Children}}</div>`,
+	}, &shop{Title: "Orders"})
+	if !strings.Contains(got, "<i>3</i>") || !strings.Contains(got, "<p>Orders</p>") {
+		t.Fatalf("got %s", got)
+	}
+
+	fsys := fstest.MapFS{
+		"shop.html":  {Data: []byte(`<x-panel />`)},
+		"panel.html": {Data: []byte(`<div></div>`)},
+	}
+	_, err := New(Config{Templates: fsys})
+	if err == nil || !strings.Contains(err.Error(), "panel.html has no component struct: define a struct Panel") {
+		t.Fatalf("hint: %v", err)
+	}
+}
