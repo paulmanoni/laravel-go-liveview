@@ -2,90 +2,95 @@ package live
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"html/template"
 	"io/fs"
 	"path"
-	"regexp"
+	"reflect"
 	"sort"
 	"strconv"
 	"strings"
-	"text/template/parse"
 )
 
-// runtimeFunc finds the component funcs that take the component's data,
-// written without it in a component file.
-var runtimeFunc = regexp.MustCompile(`(^|[\s(|{])(slot|hasSlot|attrs)\b`)
-
-// Components are markup tags compiled to html/template:
+// Components are Go structs with a template each, used as tags:
 //
-//	components/button.html          <x-button variant="primary">Save</x-button>
-//	components/form/input.html      <x-form.input :value=".Email" />
+//	components/card.html     <x-card title="Orders" class="wide">…</x-card>
 //
-// A component file declares its props with defaults ({{props "variant"
-// "secondary"}}), renders the caller's children with {{slot}} and a named
-// slot with {{slot "footer"}}, and puts the caller's other attributes
-// where {{attrs}} stands. A plain attribute is a string; a ":" attribute
-// is a template expression evaluated in the caller.
-
-// component is what the engine knows about a component file before
-// rewriting call sites.
-type component struct {
-	name     string // "button", "form.input"
-	file     string
-	props    map[string]any // defaults
-	order    []string       // declared order, for messages
-	attrs    bool           // uses {{attrs}}: undeclared attributes fall through
-	rewrites string         // the file after its own rewrite
-}
+// The struct's fields are props, its Node fields slots (Children for the tag's children); the caller's
+// other attributes merge onto the template's root element (or the
+// element marked attrs).
 
 // templateSet is the engine's parsed templates and the funcs that need them.
 type templateSet struct {
 	t     *template.Template
-	comps map[string]*component
+	comps map[string]*componentType
 }
 
-// loadTemplates reads pages (*.html at the root) and components
-// (components/**/*.html), compiles component tags, and parses the result.
+// componentFile is what the compiler knows of a component's template.
+type componentFile struct {
+	ct      *componentType
+	rootTag string // the element extra attributes land on; "" if none
+}
+
+// loadTemplates reads pages (*.html at the root) and the templates of
+// registered components (components/**/*.html), compiles component tags
+// and @event attributes, and parses the result.
 func loadTemplates(fsys fs.FS, funcs ...template.FuncMap) (*template.Template, map[string][]handlerUse, error) {
 	handlers := map[string][]handlerUse{}
-	set := &templateSet{}
+	comps := registered()
+	set := &templateSet{comps: comps}
 	t := template.New("").Funcs(builtinFuncs).Funcs(set.funcs())
 	for _, f := range funcs {
 		t = t.Funcs(f)
 	}
 
-	comps := map[string]*component{}
+	type file struct{ name, src, tag string }
+	var files []file
+	files2 := map[string]*componentFile{}
+	paths := map[string]string{}
 	if err := fs.WalkDir(fsys, "components", func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			if p == "components" {
-				return fs.SkipDir // no components directory
+				return fs.SkipDir
 			}
 			return err
 		}
 		if d.IsDir() || path.Ext(p) != ".html" {
 			return nil
 		}
+		// Folders only organize: the tag is the file's base name.
+		tag := strings.ReplaceAll(strings.TrimSuffix(path.Base(p), ".html"), "_", "-")
+		if prev, ok := paths[tag]; ok {
+			return fmt.Errorf("%s and %s are both <x-%s>; rename one", prev, p, tag)
+		}
+		paths[tag] = p
+		ct, ok := comps[tag]
+		if !ok {
+			return fmt.Errorf("%s: no component struct for <x-%s>: define a struct embedding live.Component named %s and add var _ = live.Register[%s]() next to it (or build with the live command)",
+				p, tag, pascal(tag), pascal(tag))
+		}
 		src, err := fs.ReadFile(fsys, p)
 		if err != nil {
 			return err
 		}
-		name := strings.ReplaceAll(strings.TrimSuffix(strings.TrimPrefix(p, "components/"), ".html"), "/", ".")
-		c := &component{name: name, file: p, props: map[string]any{}}
-		if err := c.scan(string(src)); err != nil {
-			return err
-		}
-		comps[name] = c
+		files = append(files, file{p, string(src), tag})
+		files2[tag] = &componentFile{ct: ct}
 		return nil
 	}); err != nil {
 		return nil, nil, fmt.Errorf("live: %w", err)
 	}
-
-	type file struct{ name, src string }
-	var files []file
-	for _, c := range comps {
-		files = append(files, file{c.file, c.rewrites})
+	// Find each component's root element first: call sites check extra
+	// attributes against it.
+	for i, f := range files {
+		cf := files2[f.tag]
+		src, root, err := injectRoot(f.name, f.src)
+		if err != nil {
+			return nil, nil, fmt.Errorf("live: %w", err)
+		}
+		files[i].src, cf.rootTag = src, root
 	}
+
 	pages, err := fs.Glob(fsys, "*.html")
 	if err != nil {
 		return nil, nil, err
@@ -95,12 +100,12 @@ func loadTemplates(fsys fs.FS, funcs ...template.FuncMap) (*template.Template, m
 		if err != nil {
 			return nil, nil, err
 		}
-		files = append(files, file{p, string(src)})
+		files = append(files, file{name: p, src: string(src)})
 	}
 	sort.Slice(files, func(i, j int) bool { return files[i].name < files[j].name })
 
 	for _, f := range files {
-		c := &compiler{file: f.name, comps: comps}
+		c := &compiler{file: f.name, comps: files2}
 		out, err := c.compile(f.src)
 		if err != nil {
 			return nil, nil, fmt.Errorf("live: %w", err)
@@ -112,8 +117,8 @@ func loadTemplates(fsys fs.FS, funcs ...template.FuncMap) (*template.Template, m
 		}
 		var body string
 		switch {
-		case strings.HasPrefix(f.name, "components/"):
-			body = `{{define "x-` + strings.ReplaceAll(strings.TrimSuffix(strings.TrimPrefix(f.name, "components/"), ".html"), "/", ".") + `"}}` + strings.TrimSpace(out) + `{{end}}`
+		case f.tag != "":
+			body = `{{define "x-` + f.tag + `"}}` + strings.TrimSpace(out) + `{{end}}`
 		case strings.Contains(f.src, "{{define"):
 			body = out
 		default:
@@ -124,91 +129,174 @@ func loadTemplates(fsys fs.FS, funcs ...template.FuncMap) (*template.Template, m
 			return nil, nil, fmt.Errorf("live: %s: %w", f.name, err)
 		}
 	}
-	set.t, set.comps = t, comps
+	set.t = t
 	return t, handlers, nil
 }
 
-// scan reads a component's {{props}} declaration and rewrites its
-// {{props}}, {{slot}}, {{hasSlot}} and {{attrs}} actions to pass the
-// component's root data ($).
-func (c *component) scan(src string) error {
-	var out strings.Builder
-	for i := 0; i < len(src); {
-		j := strings.Index(src[i:], "{{")
-		if j < 0 {
-			out.WriteString(src[i:])
-			break
-		}
-		out.WriteString(src[i : i+j])
-		i += j
-		k := strings.Index(src[i:], "}}")
-		if k < 0 {
-			return fmt.Errorf("%s:%d: unclosed action", c.file, line(src, i))
-		}
-		action := src[i : i+k+2]
-		i += k + 2
-		inner := strings.TrimSpace(strings.Trim(strings.TrimSuffix(strings.TrimPrefix(action, "{{"), "}}"), "-"))
-		word, rest, _ := strings.Cut(inner, " ")
-		switch word {
-		case "props":
-			if err := c.declare(rest, line(src, i)); err != nil {
-				return err
+// injectRoot rewrites a component template's root element (the element
+// marked attrs, else the first element) so the caller's extra attributes
+// merge into it, and returns the element's tag name. With several root
+// elements and no attrs marker, it returns "": the component takes no
+// extra attributes.
+func injectRoot(file, src string) (string, string, error) {
+	at, tag := -1, (*tagToken)(nil)
+	// An element marked attrs wins.
+	for i := 0; i < len(src); i++ {
+		if strings.HasPrefix(src[i:], "{{") {
+			if k := strings.Index(src[i:], "}}"); k >= 0 {
+				i += k + 1
 			}
-			i += len(src[i:]) - len(strings.TrimLeft(src[i:], " \t\r\n"))
-			continue // the declaration renders nothing
+			continue
 		}
-		if runtimeFunc.MatchString(action) {
-			c.attrs = c.attrs || strings.Contains(action, "attrs")
-			action = runtimeFunc.ReplaceAllString(action, "$1$2 $$")
+		if src[i] == '<' && i+1 < len(src) && isLetter(src[i+1]) {
+			t, err := readTag(src, i)
+			if err != nil {
+				continue
+			}
+			if hasAttrNamed(t, "attrs") {
+				at, tag = i, t
+				break
+			}
 		}
-		out.WriteString(action)
 	}
-	c.rewrites = out.String()
-	return nil
+	if tag == nil {
+		// The first element, if it is the only one at the top level.
+		i := 0
+		for i < len(src) {
+			switch {
+			case isSpace(src[i]):
+				i++
+			case strings.HasPrefix(src[i:], "<!--"):
+				k := strings.Index(src[i:], "-->")
+				if k < 0 {
+					return src, "", nil
+				}
+				i += k + 3
+			case strings.HasPrefix(src[i:], "{{/*"):
+				k := strings.Index(src[i:], "*/}}")
+				if k < 0 {
+					return src, "", nil
+				}
+				i += k + 4
+			default:
+				goto found
+			}
+		}
+	found:
+		if i >= len(src) || src[i] != '<' || i+1 >= len(src) || !isLetter(src[i+1]) {
+			return src, "", nil
+		}
+		t, err := readTag(src, i)
+		if err != nil {
+			return "", "", fmt.Errorf("%s:%d: %v", file, line(src, i), err)
+		}
+		end := t.end
+		if !t.selfClosing && !voidElements[strings.ToLower(t.name)] {
+			_, after, err := findClose(src, t.end, t.name)
+			if err != nil {
+				return "", "", fmt.Errorf("%s:%d: <%s>: %v", file, line(src, i), t.name, err)
+			}
+			end = after
+		}
+		if strings.Contains(stripActions(src[end:]), "<") {
+			return src, "", nil // several roots: no fallthrough without attrs
+		}
+		at, tag = i, t
+	}
+	if strings.HasPrefix(tag.name, "x-") || strings.HasPrefix(tag.name, "island:") {
+		return "", "", fmt.Errorf("%s:%d: the root element is <%s>; wrap it in an element, or mark one with attrs", file, line(src, at), tag.name)
+	}
+	var args []string
+	var verbatim []string
+	for _, a := range tag.attrs {
+		switch {
+		case a.name == "attrs":
+		case strings.Contains(a.name, "{{"):
+			verbatim = append(verbatim, rawAttr(a))
+		case isEventAttr(a.name) || strings.HasPrefix(a.name, "bind:"):
+			// Compiled later with the tag; keep them on it.
+			verbatim = append(verbatim, rawAttr(a))
+		case !a.hasValue:
+			args = append(args, strconv.Quote(a.name), "true")
+		case strings.Contains(a.value, "{{") && !simpleActions(a.value):
+			if a.name == "class" {
+				a.value += "{{$.LiveClass}}" // the caller's classes still append
+			}
+			verbatim = append(verbatim, rawAttr(a))
+			args = append(args, strconv.Quote("$own:"+a.name), "true")
+		default:
+			args = append(args, strconv.Quote(a.name), interpolate(a.value))
+		}
+	}
+	open := "<" + tag.name + "{{$.LiveAttrs " + strings.Join(args, " ") + "}}"
+	if len(verbatim) > 0 {
+		open += " " + strings.Join(verbatim, " ")
+	}
+	if tag.selfClosing {
+		open += " />"
+	} else {
+		open += ">"
+	}
+	return src[:at] + open + src[tag.end:], strings.ToLower(tag.name), nil
 }
 
-func (c *component) declare(args string, ln int) error {
-	tree, err := parse.Parse("props", "{{props "+args+"}}", "{{", "}}", map[string]any{"props": func() {}})
-	if err != nil {
-		return fmt.Errorf("%s:%d: {{props}}: %v", c.file, ln, err)
+func rawAttr(a tagAttr) string {
+	if !a.hasValue {
+		return a.name
 	}
-	cmd := tree["props"].Root.Nodes[0].(*parse.ActionNode).Pipe.Cmds[0]
-	vals := cmd.Args[1:]
-	if len(vals)%2 != 0 {
-		return fmt.Errorf("%s:%d: {{props}} takes name, default pairs", c.file, ln)
+	q := `"`
+	if strings.Contains(a.value, `"`) && !strings.Contains(a.value, "{{") {
+		q = "'"
 	}
-	for i := 0; i < len(vals); i += 2 {
-		name, ok := vals[i].(*parse.StringNode)
-		if !ok {
-			return fmt.Errorf("%s:%d: {{props}}: prop name %s is not a string", c.file, ln, vals[i])
-		}
-		var def any
-		switch v := vals[i+1].(type) {
-		case *parse.StringNode:
-			def = v.Text
-		case *parse.BoolNode:
-			def = v.True
-		case *parse.NumberNode:
-			switch {
-			case v.IsInt:
-				def = int(v.Int64)
-			default:
-				def = v.Float64
-			}
-		case *parse.NilNode:
-		default:
-			return fmt.Errorf("%s:%d: {{props}}: default of %s must be a literal", c.file, ln, name.Text)
-		}
-		c.props[name.Text] = def
-		c.order = append(c.order, name.Text)
-	}
-	return nil
+	return a.name + "=" + q + a.value + q
 }
+
+// simpleActions reports whether every action in v is a plain value, as
+// interpolate needs ({{.ID}}, not {{if}}).
+func simpleActions(v string) bool {
+	for {
+		i := strings.Index(v, "{{")
+		if i < 0 {
+			return true
+		}
+		j := strings.Index(v[i:], "}}")
+		if j < 0 {
+			return false
+		}
+		word := strings.Fields(strings.Trim(v[i+2:i+j], "- "))
+		if len(word) > 0 {
+			switch word[0] {
+			case "if", "else", "end", "range", "with", "define", "block", "template", "break", "continue":
+				return false
+			}
+		}
+		v = v[i+j+2:]
+	}
+}
+
+func stripActions(s string) string {
+	var b strings.Builder
+	for {
+		i := strings.Index(s, "{{")
+		if i < 0 {
+			b.WriteString(s)
+			return b.String()
+		}
+		b.WriteString(s[:i])
+		j := strings.Index(s[i:], "}}")
+		if j < 0 {
+			return b.String()
+		}
+		s = s[i+j+2:]
+	}
+}
+
+var voidElements = map[string]bool{"area": true, "base": true, "br": true, "col": true, "embed": true, "hr": true, "img": true, "input": true, "link": true, "meta": true, "source": true, "track": true, "wbr": true}
 
 // compiler rewrites one file's component tags into template calls.
 type compiler struct {
 	file     string
-	comps    map[string]*component
+	comps    map[string]*componentFile
 	handlers []handlerUse
 	binds    []handlerUse // bound fields, checked like handlers
 	slots    bytes.Buffer // {{define}}s of the file's slot contents
@@ -350,14 +438,15 @@ func (c *compiler) compileAttrs(t *tagToken, ln int) ([]tagAttr, error) {
 // call is the template call of one component tag.
 func (c *compiler) call(file string, tag *tagToken, children string, childOffset, ln int) (string, error) {
 	name := strings.TrimPrefix(tag.name, "x-")
-	comp, ok := c.comps[name]
+	cf, ok := c.comps[name]
 	if !ok {
 		names := make([]string, 0, len(c.comps))
 		for n := range c.comps {
 			names = append(names, "x-"+n)
 		}
-		return "", fmt.Errorf("%s:%d: <%s>: no component %q in components/%s", c.file, ln, tag.name, name, didYouMean(tag.name, names))
+		return "", fmt.Errorf("%s:%d: <%s>: no component %q%s", c.file, ln, tag.name, name, didYouMean(tag.name, names))
 	}
+	ct := cf.ct
 
 	// Named slots are <x-slot:name> children; the rest is the default slot.
 	slots := map[string]string{}
@@ -375,6 +464,15 @@ func (c *compiler) call(file string, tag *tagToken, children string, childOffset
 			return "", fmt.Errorf("%s:%d: %v", c.file, line(file, childOffset+i), err)
 		}
 		slot := strings.TrimPrefix(st.name, "x-slot:")
+		if _, ok := ct.slots[slot]; !ok {
+			var names []string
+			for n := range ct.slots {
+				if n != "" {
+					names = append(names, n)
+				}
+			}
+			return "", fmt.Errorf("%s:%d: <%s>: %s has no slot %q (add a live.Node field %s)%s", c.file, line(file, childOffset+i), st.name, ct.typ.Name(), slot, pascal(slot), didYouMean(slot, names))
+		}
 		close, after, err := findClose(children, st.end, st.name)
 		if err != nil {
 			return "", fmt.Errorf("%s:%d: <%s>: %v", c.file, line(file, childOffset+i), st.name, err)
@@ -387,6 +485,9 @@ func (c *compiler) call(file string, tag *tagToken, children string, childOffset
 		i = after
 	}
 	if body := def.String(); strings.TrimSpace(body) != "" {
+		if _, ok := ct.slots[""]; !ok {
+			return "", fmt.Errorf("%s:%d: <%s> has children, but %s has no Children live.Node field to put them in", c.file, ln, tag.name, ct.typ.Name())
+		}
 		compiled, err := c.compileAt(file, body, childOffset)
 		if err != nil {
 			return "", err
@@ -398,13 +499,15 @@ func (c *compiler) call(file string, tag *tagToken, children string, childOffset
 	if err != nil {
 		return "", err
 	}
+	seen := map[string]bool{}
 	var args []string
 	for _, a := range attrs {
 		key := a.name
-		expr := ""
+		dynamic := strings.HasPrefix(key, ":")
+		key = strings.TrimPrefix(key, ":")
+		var expr string
 		switch {
-		case strings.HasPrefix(key, ":"):
-			key = key[1:]
+		case dynamic:
 			if strings.TrimSpace(a.value) == "" {
 				return "", fmt.Errorf("%s:%d: <%s> %s: an expression is empty", c.file, ln, tag.name, a.name)
 			}
@@ -414,19 +517,50 @@ func (c *compiler) call(file string, tag *tagToken, children string, childOffset
 		default:
 			expr = interpolate(a.value)
 		}
-		if _, isProp := comp.props[key]; !isProp && !comp.attrs && strings.HasPrefix(key, "lv-") {
-			return "", fmt.Errorf("%s:%d: <%s>: events need the component to place {{attrs}} on an element", c.file, ln, tag.name)
+		if p, isProp := ct.props[key]; isProp {
+			seen[key] = true
+			if !dynamic && a.hasValue && !strings.Contains(a.value, "{{") {
+				if _, err := convert(p.typ, a.value); err != nil {
+					return "", fmt.Errorf("%s:%d: <%s %s=%q>: %v", c.file, ln, tag.name, key, a.value, err)
+				}
+			}
+			if !a.hasValue && p.typ.Kind() != reflect.Bool {
+				return "", fmt.Errorf("%s:%d: <%s %s>: give %s a value; it is a %s", c.file, ln, tag.name, key, key, p.typ)
+			}
+			args = append(args, strconv.Quote(key), expr)
+			continue
 		}
-		if _, isProp := comp.props[key]; !isProp && !comp.attrs {
-			return "", fmt.Errorf("%s:%d: <%s %s>: no prop %q (props: %s)%s", c.file, ln, tag.name, a.name, key,
-				strings.Join(comp.order, ", "), didYouMean(key, comp.order))
+		if key == "key" {
+			continue // identity of live components, used in a later step
 		}
-		args = append(args, strconv.Quote(key), expr)
+		if !validAttrName(key) {
+			return "", fmt.Errorf("%s:%d: <%s %s>: not an attribute a component passes on (inline script); use @%s", c.file, ln, tag.name, a.name, strings.TrimPrefix(strings.ToLower(key), "on"))
+		}
+		if ct.attrs < 0 && !extraAllowed(key, cf.rootTag) {
+			hint := ""
+			if cf.rootTag == "" {
+				hint = "; to let attributes through, mark an element in its template with attrs"
+			}
+			return "", fmt.Errorf("%s:%d: <%s %s>: %s has no prop %q and <%s> takes no such attribute%s%s", c.file, ln, tag.name, a.name, ct.typ.Name(), key, cmpOr(cf.rootTag, "?"), didYouMean(key, ct.order), hint)
+		}
+		args = append(args, strconv.Quote("$extra:"+key), expr)
+	}
+	for _, name := range ct.order {
+		if ct.props[name].required && !seen[name] {
+			return "", fmt.Errorf("%s:%d: <%s>: %s is required", c.file, ln, tag.name, name)
+		}
 	}
 	for _, s := range sortedKeys(slots) {
 		args = append(args, strconv.Quote("$slot:"+s), strconv.Quote(slots[s]))
 	}
-	return `{{template "x-` + name + `" (component . "` + name + `" ` + strings.Join(args, " ") + `)}}`, nil
+	return `{{template "x-` + name + `" (xnew . "` + name + `" ` + strings.Join(args, " ") + `)}}`, nil
+}
+
+func cmpOr(a, b string) string {
+	if a != "" {
+		return a
+	}
+	return b
 }
 
 func (c *compiler) define(body string) string {
@@ -441,6 +575,11 @@ func (c *compiler) define(body string) string {
 func interpolate(v string) string {
 	if !strings.Contains(v, "{{") {
 		return strconv.Quote(v)
+	}
+	// A lone action keeps its value's type: disabled="{{.Disabled}}" is a
+	// boolean attribute.
+	if strings.HasPrefix(v, "{{") && strings.HasSuffix(v, "}}") && strings.Count(v, "{{") == 1 {
+		return "(" + strings.TrimSpace(strings.Trim(v[2:len(v)-2], "-")) + ")"
 	}
 	var parts []string
 	for v != "" {
@@ -499,8 +638,18 @@ func readTag(src string, i int) (*tagToken, error) {
 			t.selfClosing, t.end = true, j+2
 			return t, nil
 		}
+		// A name may hold actions: {{if .Disabled}}disabled{{end}} reads
+		// as two verbatim tokens.
 		k := j
 		for k < len(src) && !isSpace(src[k]) && src[k] != '=' && src[k] != '>' && !strings.HasPrefix(src[k:], "/>") {
+			if strings.HasPrefix(src[k:], "{{") {
+				e := strings.Index(src[k:], "}}")
+				if e < 0 {
+					return nil, fmt.Errorf("<%s>: unclosed action", t.name)
+				}
+				k += e + 2
+				continue
+			}
 			k++
 		}
 		a := tagAttr{name: src[j:k]}
@@ -610,60 +759,59 @@ func distance(a, b string) int {
 	return prev[len(b)]
 }
 
-// funcs are the component runtime: component builds a component's
-// data, slot and attrs render from it.
+// funcs are the component runtime: xnew builds a component for one use.
 func (s *templateSet) funcs() template.FuncMap {
 	return template.FuncMap{
-		"component": func(caller any, name string, kv ...any) (map[string]any, error) {
-			comp := s.comps[name]
-			if comp == nil {
-				return nil, fmt.Errorf("live: no component %q", name)
+		"xnew": func(caller any, tag string, kv ...any) (any, error) {
+			ct := s.comps[tag]
+			if ct == nil {
+				return nil, fmt.Errorf("live: no component <x-%s>", tag)
 			}
-			data := map[string]any{"$caller": caller}
-			for k, v := range comp.props {
-				data[k] = v
+			v, err := ct.newInstance(context.Background())
+			if err != nil {
+				return nil, err
 			}
-			slots := map[string]string{}
-			attrs := map[string]any{}
-			var order []string
+			sv := v.Elem()
+			comp := v.Interface().(componentHolder).liveComponent()
 			for i := 0; i+1 < len(kv); i += 2 {
 				k := kv[i].(string)
-				if slot, ok := strings.CutPrefix(k, "$slot:"); ok {
-					slots[slot] = kv[i+1].(string)
-					continue
+				val := kv[i+1]
+				switch {
+				case strings.HasPrefix(k, "$slot:"):
+					var buf bytes.Buffer
+					if err := s.t.ExecuteTemplate(&buf, val.(string), caller); err != nil {
+						return nil, err
+					}
+					sv.Field(ct.slots[strings.TrimPrefix(k, "$slot:")]).SetString(buf.String())
+				case strings.HasPrefix(k, "$extra:"):
+					name := strings.TrimPrefix(k, "$extra:")
+					comp.extra = append(comp.extra, attrKV{name, val})
+					if ct.attrs >= 0 {
+						f := sv.Field(ct.attrs)
+						if f.IsNil() {
+							f.Set(reflect.ValueOf(Attrs{}))
+						}
+						f.SetMapIndex(reflect.ValueOf(name), reflect.ValueOf(fmt.Sprint(val)))
+					}
+				default:
+					p := ct.props[k]
+					f := sv.Field(p.index)
+					if val == nil {
+						continue
+					}
+					rv := reflect.ValueOf(val)
+					if rv.Type().AssignableTo(f.Type()) {
+						f.Set(rv)
+						continue
+					}
+					cv, err := convert(f.Type(), val)
+					if err != nil {
+						return nil, fmt.Errorf("<x-%s %s>: a %s doesn't fit %s.%s, a %s", tag, k, rv.Type(), ct.typ.Name(), ct.typ.Field(p.index).Name, f.Type())
+					}
+					f.Set(cv)
 				}
-				if _, isProp := comp.props[k]; isProp {
-					data[k] = kv[i+1]
-					continue
-				}
-				attrs[k] = kv[i+1]
-				order = append(order, k)
 			}
-			data["$slots"], data["$attrs"], data["$order"] = slots, attrs, order
-			return data, nil
-		},
-		"slot": func(data map[string]any, name ...string) (template.HTML, error) {
-			n := ""
-			if len(name) > 0 {
-				n = name[0]
-			}
-			tname, ok := data["$slots"].(map[string]string)[n]
-			if !ok {
-				return "", nil
-			}
-			var buf bytes.Buffer
-			if err := s.t.ExecuteTemplate(&buf, tname, data["$caller"]); err != nil {
-				return "", err
-			}
-			return template.HTML(buf.String()), nil
-		},
-		"hasSlot": func(data map[string]any, name string) bool {
-			_, ok := data["$slots"].(map[string]string)[name]
-			return ok
-		},
-		"props": func(...any) string { return "" },
-		"attrs": func(data map[string]any, defaults ...any) (template.HTMLAttr, error) {
-			return renderAttrs(data, defaults)
+			return v.Interface(), nil
 		},
 	}
 }
@@ -676,11 +824,16 @@ func renderAttrs(data map[string]any, defaults []any) (template.HTMLAttr, error)
 		return "", fmt.Errorf("live: attrs takes name, value pairs")
 	}
 	vals := map[string]any{}
+	own := map[string]bool{}
 	var order []string
 	for i := 0; i < len(defaults); i += 2 {
 		k, ok := defaults[i].(string)
 		if !ok {
 			return "", fmt.Errorf("live: attrs: name %v is not a string", defaults[i])
+		}
+		if name, ok := strings.CutPrefix(k, "$own:"); ok {
+			own[name] = true
+			continue
 		}
 		if _, seen := vals[k]; !seen {
 			order = append(order, k)
@@ -690,6 +843,9 @@ func renderAttrs(data map[string]any, defaults []any) (template.HTMLAttr, error)
 	caller, _ := data["$attrs"].(map[string]any)
 	callerOrder, _ := data["$order"].([]string)
 	for _, k := range callerOrder {
+		if own[k] {
+			continue // the element's own value is dynamic: it wins
+		}
 		v := caller[k]
 		if _, seen := vals[k]; !seen {
 			order = append(order, k)

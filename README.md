@@ -53,36 +53,73 @@ template reloading and full error text.
 
 ## Components
 
-A file in `components/` is a tag: `components/button.html` is
-`<x-button>`, `components/form/input.html` is `<x-form.input>`.
+A component is a Go struct and a template. Its fields are its props.
+
+```go
+type Button struct {
+	live.Component                    // live.LiveComponent once it keeps state
+	Variant  string `default:"secondary"`
+	Children live.Node
+}
+
+var _ = live.Register[Button]()
+```
 
 ```html
-{{props "variant" "secondary"}}
-<button {{attrs "class" (print "btn btn-" .variant)}}>{{slot}}</button>
+<!-- components/button.html -->
+<button class="btn btn-{{.Variant}}" type="button">{{.Children}}</button>
 ```
 
 ```html
 <x-card :title=".Title">
-  <x-button variant="primary" lv-click="Add" lv-value-n="1">+1</x-button>
+  <x-button variant="primary" class="sm" @click="Add(1)">+1</x-button>
   <x-slot:footer>Updated {{.When}}</x-slot:footer>
 </x-card>
 ```
 
-- `{{props}}` declares props and defaults; they are fields of the
-  component's dot (`.variant`).
-- A plain attribute is a string (`id="row-{{.ID}}"` works); a `:` attribute
-  is a template expression in the caller (`:title=".Title"`).
-- Attributes that aren't props land where `{{attrs}}` stands: `class` is
-  appended, the rest replace the defaults. Without `{{attrs}}`, an
-  undeclared attribute is an error. `on*` attributes never fall through.
-- `{{slot}}` renders the tag's children with the caller's dot;
-  `<x-slot:footer>` fills `{{slot "footer"}}`, and `{{hasSlot "footer"}}`
-  tests for it. Variables like `$i` from the caller's `range` aren't
-  visible in a slot; use the dot.
+- With the `live` command, the `Register` line is optional: it finds every
+  struct embedding `live.Component` and registers it through a build
+  overlay, without writing into your project. Use it in place of `go`:
+  `live dev`, `live build`, `live test ./...`.
+- `Button` is `<x-button>` (`CartItem` is `<x-cart-item>`), and its
+  template is `components/button.html`, in any folder under `components/`.
+- Props are exported fields, in kebab case (`MaxLen` is `max-len`).
+  `default:"…"` sets a default, `live:",required"` makes one required, and
+  an `Init()` method runs before props are set.
+- A plain attribute is a string converted to the field's type
+  (`id="row-{{.ID}}"` works); a `:` attribute is a template expression in
+  the caller (`:title=".Title"`).
+- `Children live.Node` gets the tag's children; any other `live.Node`
+  field is a named slot (`Footer` is `<x-slot:footer>`). An empty Node is
+  false in `{{if}}`. Slots render with the caller's dot.
+- Other attributes fall through to the template's root element: `class` is
+  appended, the rest replace. With several root elements, mark one with
+  `attrs`. An attribute the root element can't take is an error, unless
+  the struct has a `live.Attrs` field to collect them. `on*` attributes
+  never fall through.
+- Unknown components, props and slots, bad static values and missing
+  required props fail at load, with the file, line and a did-you-mean.
 - A page file without `{{define}}` is the template of the page it is
   named after (`counter.html` is `Counter`'s).
-- Unknown components and props fail at load, with the file, line and a
-  did-you-mean.
+
+## The live command
+
+```shell
+go install github.com/paulmanoni/laravel-go-liveview/cmd/live@latest
+live dev
+```
+
+- `live dev` runs `laravel dev` in a go.laravel.com app (with the overlay
+  in `GOFLAGS`, so every rebuild sees it), or builds and restarts your
+  app on save otherwise.
+- `live build`, `run`, `test`, `vet`, `install` and `list` run the same go
+  command with `-overlay`. `live overlay` prints the overlay file, for
+  `GOFLAGS=-overlay=$(live overlay)` in scripts and CI.
+- The overlay is one small directory per project in the user cache
+  directory. Files are rewritten only when a registration changes, so the
+  go build cache doesn't grow; `live dev`'s binary is overwritten in place;
+  overlays of deleted projects are removed. `live clean` removes this
+  project's.
 
 ## Events
 
@@ -115,8 +152,7 @@ A file in `components/` is a tag: `components/button.html` is
 - While an event is in flight its element has `aria-busy="true"` and the
   `lv-busy` class.
 - `live.Push(ctx, live.Command{...})` runs the same commands from a handler.
-- On `<x-…>` tags, events fall through to the element where `{{attrs}}`
-  stands.
+- On `<x-…>` tags, events fall through to the component's root element.
 
 ## Reference
 
