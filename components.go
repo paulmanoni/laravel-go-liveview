@@ -111,6 +111,10 @@ func loadTemplates(fsys fs.FS, funcs ...template.FuncMap) (*template.Template, m
 			return nil, nil, fmt.Errorf("live: %w", err)
 		}
 		handlers[f.name] = c.handlers
+		for _, b := range c.binds {
+			b.nargs = bindUse
+			handlers[f.name] = append(handlers[f.name], b)
+		}
 		var body string
 		switch {
 		case f.tag != "":
@@ -294,6 +298,7 @@ type compiler struct {
 	file     string
 	comps    map[string]*componentFile
 	handlers []handlerUse
+	binds    []handlerUse // bound fields, checked like handlers
 	slots    bytes.Buffer // {{define}}s of the file's slot contents
 	n        int
 }
@@ -367,6 +372,10 @@ func (c *compiler) compileAt(file, src string, offset int) (string, error) {
 			}
 			out.WriteString("<" + tag.name)
 			for _, a := range attrs {
+				if a.raw != "" {
+					out.WriteString(" " + a.raw)
+					continue
+				}
 				out.WriteString(" " + a.name)
 				if a.hasValue {
 					q := `"`
@@ -394,7 +403,7 @@ func isLetter(b byte) bool { return 'a' <= b && b <= 'z' || 'A' <= b && b <= 'Z'
 
 func hasEventAttr(t *tagToken) bool {
 	for _, a := range t.attrs {
-		if isEventAttr(a.name) {
+		if isEventAttr(a.name) || strings.HasPrefix(a.name, "bind:") {
 			return true
 		}
 	}
@@ -405,6 +414,14 @@ func hasEventAttr(t *tagToken) bool {
 func (c *compiler) compileAttrs(t *tagToken, ln int) ([]tagAttr, error) {
 	var out []tagAttr
 	for _, a := range t.attrs {
+		if strings.HasPrefix(a.name, "bind:") {
+			b, err := c.bindAttrs(t, a, ln)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, b...)
+			continue
+		}
 		if !isEventAttr(a.name) {
 			out = append(out, a)
 			continue
@@ -588,6 +605,7 @@ func interpolate(v string) string {
 type tagAttr struct {
 	name, value string
 	hasValue    bool
+	raw         string // written as is, in place of name="value"
 }
 
 type tagToken struct {
