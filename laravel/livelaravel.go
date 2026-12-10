@@ -4,12 +4,10 @@
 // the web middleware (sessions, auth, services on the context) and binds
 // each page's socket to the browser session that rendered it.
 //
-//	lv := livelaravel.New(livelaravel.Config{Templates: os.DirFS("resources/views/live")})
-//
 //	laravel.Run(laravel.Options{
-//		Packages: []laravel.Package{lv},
+//		Packages: []laravel.Package{livelaravel.New()}, // templates in resources/views/live
 //		Routes: laravel.Routes{Web: func(route *routing.Router, cfg *config.Config) {
-//			lv.Routes(route).Get("/counter", &Counter{}).Name("counter")
+//			livelaravel.Live("/counter", &Counter{})
 //		}},
 //	})
 package livelaravel
@@ -18,9 +16,11 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"os"
 	"reflect"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"unicode"
 
 	live "github.com/paulmanoni/laravel-go-liveview"
@@ -43,10 +43,54 @@ type Package struct {
 	once   sync.Once
 	engine *live.Engine
 	err    error
+	web    *routing.Router
 }
 
-// New returns the package. Templates are parsed when the app registers it.
-func New(cfg Config) *Package { return &Package{cfg: cfg} }
+// New returns the package; Templates default to resources/views/live.
+// Templates are parsed when the app registers it. The package New made
+// last is the one Live and Page use.
+func New(cfg ...Config) *Package {
+	p := &Package{}
+	if len(cfg) > 0 {
+		p.cfg = cfg[0]
+	}
+	if p.cfg.Templates == nil {
+		p.cfg.Templates = os.DirFS("resources/views/live")
+	}
+	current.Store(p)
+	return p
+}
+
+var current atomic.Pointer[Package]
+
+// Live routes a live page on the app's web routes, as route.Get would:
+//
+//	livelaravel.Live("/orders/{order}", &OrderShow{}).Name("orders.show")
+//
+// page is a pointer to the page's struct, copied for each visitor. The
+// route is named after the struct (OrderShow is "order-show"). Live
+// routes at the top of the web routes; inside a route.Prefix or
+// route.Group, use route.Get(path, livelaravel.Page(&OrderShow{})).
+func Live(path string, page any) *routing.Route {
+	p := current.Load()
+	if p == nil || p.web == nil {
+		panic(fmt.Sprintf("livelaravel: Live(%q): add livelaravel.New() to Options.Packages, and call Live in Routes.Web", path))
+	}
+	return p.Routes(p.web).Get(path, page)
+}
+
+// Page is the handler of a live page, for route.Get and friends.
+func Page(page any) web.Handler {
+	p := current.Load()
+	if p == nil {
+		panic("livelaravel: Page: add livelaravel.New() to Options.Packages")
+	}
+	engine, err := p.Engine()
+	if err != nil {
+		panic(fmt.Sprintf("livelaravel: Page(%T): %v", page, err))
+	}
+	return p.handler(engine.Page(live.Proto(page)))
+}
 
 type requestKey struct{}
 
@@ -70,6 +114,7 @@ func (p *Package) Register(r *laravel.Registrar) error {
 	}
 	prefix := cmpOr(p.cfg.Prefix, "/_live")
 	r.Web(func(route *routing.Router, _ *config.Config) {
+		p.web = route // the web routes, for Live
 		// No timeout: the socket is a long-lived stream, and the
 		// timeout's cleanup would flush the hijacked connection.
 		route.Any(strings.TrimSuffix(prefix, "/")+"/{path...}", p.handler(p.engine.Runtime())).

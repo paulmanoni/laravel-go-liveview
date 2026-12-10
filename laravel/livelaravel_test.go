@@ -50,7 +50,9 @@ func app(t *testing.T) *httptest.Server {
 		Env:      config.NewEnv(nil),
 		Packages: []laravel.Package{lv},
 		Routes: laravel.Routes{Web: func(route *routing.Router, _ *config.Config) {
-			lv.Routes(route).Get("/orders/{order}", &Order{})
+			livelaravel.Live("/orders/{order}", &Order{})
+			route.Prefix("/admin").Get("/orders/{order}", livelaravel.Page(&Order{})).Name("admin.order")
+			lv.Routes(route).Get("/old/orders/{order}", &Order{}).Name("old.order")
 		}},
 	})
 	if err != nil {
@@ -61,7 +63,7 @@ func app(t *testing.T) *httptest.Server {
 	for _, r := range a.Routes() {
 		names[r.Name] = true
 	}
-	if !names["order"] {
+	if !names["order"] || !names["admin.order"] || !names["old.order"] {
 		t.Fatalf("no route named order: %v", names)
 	}
 	srv := httptest.NewServer(a)
@@ -83,6 +85,13 @@ func TestPageAndSocket(t *testing.T) {
 		t.Fatalf("page %d: %s", res.StatusCode, body)
 	}
 	sid := regexp.MustCompile(`data-lv-session="([^"]+)"`).FindStringSubmatch(string(body))[1]
+
+	// Page works inside a prefix group.
+	if res, err := client.Get(srv.URL + "/admin/orders/7"); err != nil || res.StatusCode != 200 {
+		t.Fatalf("admin page: %v %v", res.StatusCode, err)
+	} else {
+		res.Body.Close()
+	}
 
 	js, err := client.Get(srv.URL + "/_live/live.js")
 	if err != nil || js.StatusCode != 200 {

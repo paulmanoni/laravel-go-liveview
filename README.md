@@ -33,16 +33,23 @@ go run ./examples/counter
 
 ## In a go.laravel.com app
 
-```go
-lv := livelaravel.New(livelaravel.Config{Templates: os.DirFS("resources/views/live")})
-
-laravel.Run(laravel.Options{
-    Packages: []laravel.Package{lv},
-    Routes: laravel.Routes{Web: func(route *routing.Router, cfg *config.Config) {
-        lv.Routes(route).Get("/orders/{order}", &Order{}).Name("orders.show")
-    }},
-})
+```shell
+go get github.com/paulmanoni/laravel-go-liveview/laravel
 ```
+
+```go
+// bootstrap/app.go
+laravel.Options{
+    Packages: []laravel.Package{livelaravel.New()}, // templates in resources/views/live
+    Routes: laravel.Routes{Web: func(route *routing.Router, cfg *config.Config) {
+        livelaravel.Live("/orders/{order}", &OrderShow{}).Name("orders.show")
+    }},
+}
+```
+
+Inside `route.Prefix` or `route.Group`, use
+`route.Get("/orders/{order}", livelaravel.Page(&OrderShow{}))`, since
+`Live` routes at the top of the web routes.
 
 `go run ./laravel/example serve` runs it (with an `APP_KEY`; open
 `http://localhost:8000`). Components go in `resources/views/live/components/`,
