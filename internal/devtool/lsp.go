@@ -150,7 +150,7 @@ func (s *lsp) handle(method string, params json.RawMessage) (any, error) {
 		return nil, nil
 	case "textDocument/didChange":
 		var p struct {
-			TextDocument struct{ URI string } `json:"textDocument"`
+			TextDocument   struct{ URI string }    `json:"textDocument"`
 			ContentChanges []struct{ Text string } `json:"contentChanges"`
 		}
 		json.Unmarshal(params, &p)
