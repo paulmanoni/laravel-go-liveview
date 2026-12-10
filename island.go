@@ -1,0 +1,97 @@
+package live
+
+import (
+	"encoding/json"
+	"fmt"
+	"html/template"
+	"reflect"
+	"strings"
+)
+
+// Bound is a prop an island may write back: bind "Picked" .Picked.
+type Bound struct {
+	Field string
+	Value any
+}
+
+// Handler is a prop an island calls as a function to send an event:
+// event "Book".
+type Handler struct{ Name string }
+
+// island renders the mount point of a client component:
+//
+//	{{island "Week" "days" .Days "picked" (bind "Picked" .Picked) "onBook" (event "Book")}}
+//
+// The component's JavaScript registers itself with Live.island(name,
+// mount). Plain props are sent as JSON and update in place when the
+// server renders them differently; a bound prop is also writable from
+// the island, into a field tagged `live:"client"`; an event prop is a
+// function that sends the named event.
+func island(name string, kv ...any) (template.HTML, error) {
+	if len(kv)%2 != 0 {
+		return "", fmt.Errorf("live: island %q: props come in name, value pairs", name)
+	}
+	props := map[string]any{}
+	binds := map[string]string{}
+	events := map[string]string{}
+	for i := 0; i < len(kv); i += 2 {
+		k, ok := kv[i].(string)
+		if !ok {
+			return "", fmt.Errorf("live: island %q: prop name %v is not a string", name, kv[i])
+		}
+		switch v := kv[i+1].(type) {
+		case Bound:
+			props[k] = v.Value
+			binds[k] = v.Field
+		case Handler:
+			events[k] = v.Name
+		default:
+			props[k] = v
+		}
+	}
+	attr := func(k string, v any) (string, error) {
+		b, err := json.Marshal(v)
+		if err != nil {
+			return "", fmt.Errorf("live: island %q: %w", name, err)
+		}
+		return ` ` + k + `="` + template.HTMLEscapeString(string(b)) + `"`, nil
+	}
+	var sb strings.Builder
+	sb.WriteString(`<div lv-ignore data-lv-island="` + template.HTMLEscapeString(name) + `"`)
+	for _, a := range []struct {
+		k string
+		v any
+	}{{"data-lv-props", props}, {"data-lv-bind", binds}, {"data-lv-events", events}} {
+		s, err := attr(a.k, a.v)
+		if err != nil {
+			return "", err
+		}
+		sb.WriteString(s)
+	}
+	sb.WriteString(`></div>`)
+	return template.HTML(sb.String()), nil
+}
+
+// setField writes a client-writable field: one tagged `live:"client"`.
+func setField(page any, field string, raw any) error {
+	v := reflect.ValueOf(page).Elem()
+	f, ok := v.Type().FieldByName(field)
+	if !ok || !f.IsExported() || len(f.Index) != 1 || !hasTagOption(f.Tag.Get("live"), "client") {
+		return &PublicError{Msg: fmt.Sprintf("live: %s is not writable from the browser (tag it `live:\"client\"`)", field)}
+	}
+	val, err := convert(f.Type, raw)
+	if err != nil {
+		return &PublicError{Msg: fmt.Sprintf("live: %s: %v", field, err)}
+	}
+	v.FieldByIndex(f.Index).Set(val)
+	return nil
+}
+
+func hasTagOption(tag, opt string) bool {
+	for _, p := range strings.Split(tag, ",") {
+		if strings.TrimSpace(p) == opt {
+			return true
+		}
+	}
+	return false
+}

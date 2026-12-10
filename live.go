@@ -138,7 +138,10 @@ func (e *Engine) parse() (*template.Template, error) {
 }
 
 var builtinFuncs = template.FuncMap{
-	"json": func(v any) (template.JS, error) { return jsonJS(v) },
+	"json":   func(v any) (template.JS, error) { return jsonJS(v) },
+	"island": island,
+	"bind":   func(field string, v any) Bound { return Bound{Field: field, Value: v} },
+	"event":  func(name string) Handler { return Handler{Name: name} },
 }
 
 func (e *Engine) templates() (*template.Template, error) {
