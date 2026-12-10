@@ -51,7 +51,7 @@ func engine(t *testing.T) *Engine {
 func TestEvent(t *testing.T) {
 	e := engine(t)
 	s, _ := newSession(e, &counter{})
-	if _, err := s.renderRoot(); err != nil {
+	if _, err := s.renderRoot(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	ctx := context.Background()

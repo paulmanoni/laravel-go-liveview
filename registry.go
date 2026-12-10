@@ -21,7 +21,10 @@ import (
 //	}
 //
 //	var _ = live.Register[Button]()
-type Component struct{ extra []attrKV }
+type Component struct {
+	extra []attrKV
+	cid   string // a live component's DOM id
+}
 
 // LiveComponent is embedded by a component that keeps state and handles
 // its own events.
@@ -54,6 +57,9 @@ func (c *Component) LiveAttrs(own ...any) (template.HTMLAttr, error) {
 			}
 			caller[a.name] = a.value
 		}
+	}
+	if c != nil && c.cid != "" {
+		own = append([]any{"data-lv-c", c.cid}, own...)
 	}
 	a, err := renderAttrs(map[string]any{"$attrs": caller, "$order": callerOrder}, own)
 	if a != "" {
@@ -152,6 +158,9 @@ func describe(t reflect.Type) (*componentType, error) {
 			continue
 		}
 		tag := f.Tag.Get("live")
+		if tag == "-" {
+			continue // not a prop
+		}
 		name, opts, _ := strings.Cut(tag, ",")
 		if name == "" || name == "required" || name == "default" || name == "client" {
 			if name != "" {

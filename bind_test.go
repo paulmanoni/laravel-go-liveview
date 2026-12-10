@@ -25,7 +25,7 @@ func TestBind(t *testing.T) {
 	}
 	e.Page(Proto(&filter{}))
 	s, _ := newSession(e, &filter{Query: `a"b`, Done: true, Size: "m"})
-	html, err := s.renderRoot()
+	html, err := s.renderRoot(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}

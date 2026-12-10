@@ -67,7 +67,7 @@ func TestTablePatchIsSmall(t *testing.T) {
 		page.Rows = append(page.Rows, fmt.Sprintf("row %d", i))
 	}
 	s, _ := newSession(e, page)
-	full, _ := s.renderRoot()
+	full, _ := s.renderRoot(context.Background())
 	p := s.Event(context.Background(), "Edit", map[string]any{"Row": "500", "Value": "changed"})
 	b, _ := json.Marshal(p)
 	if p.HTML != "" || len(b) > 100 {

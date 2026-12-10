@@ -73,7 +73,7 @@
           let value = el.value;
           if (el.type === "checkbox") value = el.checked;
           else if (el.tagName === "SELECT" && el.multiple) value = [...el.selectedOptions].map((o) => o.value);
-          send({ t: "event", name: "$set", args: { field: el.getAttribute("lv-bind"), value } });
+          send({ t: "event", c: scope(root, el), name: "$set", args: { field: el.getAttribute("lv-bind"), value } });
         };
         const timed = mods.find((m) => m.startsWith("debounce:") || m.startsWith("throttle:"));
         if (!timed) return fire();
@@ -126,7 +126,7 @@
               args[el.name || "value"] = el.type === "checkbox" ? el.checked : el.value;
             }
           }
-          const msg = { t: "event", name, args };
+          const msg = { t: "event", c: scope(root, el), name, args };
           send(msg);
           busy.set(msg.ref, el);
           el.setAttribute("aria-busy", "true");
@@ -195,14 +195,21 @@
   // server's copy and the page needs a resync.
   function apply(root, msg) {
     let ok = true;
+    // A live component's patch addresses its own element.
+    let target = root;
+    if (msg.c) {
+      target = root.querySelector('[data-lv-c="' + msg.c + '"]');
+      if (!target) return false;
+    }
     if (msg.html != null && msg.html !== "") {
       const next = document.createElement("div");
       next.innerHTML = msg.html;
-      morphChildren(root, next);
+      if (msg.c) morph(target, next.firstElementChild);
+      else morphChildren(root, next);
     }
     if (msg.ops) {
       try {
-        for (const op of msg.ops) patch(root, op);
+        for (const op of msg.ops) patch(target, op, root);
       } catch (e) {
         ok = false;
       }
@@ -231,7 +238,7 @@
       props[prop] = (args) => {
         if (args === undefined) args = {};
         else if (typeof args !== "object" || args === null || Array.isArray(args)) args = { value: args };
-        root.lvSend({ t: "event", name, args });
+        root.lvSend({ t: "event", c: scope(root, el), name, args });
       };
     }
     return props;
@@ -252,10 +259,10 @@
         set(prop, value) {
           const field = parse(el, "data-lv-bind")[prop];
           if (!field) throw new Error("live: island prop " + prop + " is not bound; use bind in the template");
-          root.lvSend({ t: "event", name: "$set", args: { field, value } });
+          root.lvSend({ t: "event", c: scope(root, el), name: "$set", args: { field, value } });
         },
         push(name, args) {
-          root.lvSend({ t: "event", name, args: args || {} });
+          root.lvSend({ t: "event", c: scope(root, el), name, args: args || {} });
         },
       };
       let inst = mount(el, islandProps(root, el), live);
@@ -279,8 +286,17 @@
     return t.content;
   }
 
-  function patch(root, op) {
-    const n = at(root, op[1]);
+  // scope is the live component an element's events go to: the nearest
+  // data-lv-c, or the caller's scope on slot contents; "" is the page.
+  function scope(root, el) {
+    const s = el.closest("[lv-scope],[data-lv-c]");
+    if (!s || !root.contains(s)) return "";
+    return s.hasAttribute("lv-scope") ? s.getAttribute("lv-scope") : s.getAttribute("data-lv-c");
+  }
+
+  function patch(base, op, root) {
+    root = root || base;
+    const n = at(base, op[1]);
     switch (op[0]) {
       case "t": n.nodeValue = op[2]; break;
       case "a": {
