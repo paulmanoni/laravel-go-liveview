@@ -4,7 +4,7 @@ go 1.27
 
 require (
 	github.com/coder/websocket v1.8.16
-	github.com/paulmanoni/laravel-go-liveview v0.0.0-00010101000000-000000000000
+	github.com/paulmanoni/laravel-go-liveview v0.0.0-20261210181636-9531c9c8ac92
 	go.laravel.com v0.3.0
 )
 
@@ -42,4 +42,6 @@ require (
 	google.golang.org/protobuf v1.36.12 // indirect
 )
 
+// Local builds use the checkout; apps that go get this module use the
+// version required above. Bump it when this module needs newer core API.
 replace github.com/paulmanoni/laravel-go-liveview => ../
