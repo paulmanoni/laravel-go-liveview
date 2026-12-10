@@ -98,6 +98,8 @@ type Engine struct {
 	tmpl *template.Template
 
 	pending sync.Map // session id -> *pendingSession
+
+	handlers map[string][]handlerUse // file -> the @event handlers it names
 }
 
 type pendingSession struct {
@@ -129,13 +131,18 @@ func New(cfg Config) (*Engine, error) {
 }
 
 func (e *Engine) parse() (*template.Template, error) {
-	return loadTemplates(e.cfg.Templates, e.cfg.Funcs)
+	t, handlers, err := loadTemplates(e.cfg.Templates, e.cfg.Funcs)
+	if err == nil && e.handlers == nil {
+		e.handlers = handlers
+	}
+	return t, err
 }
 
 var builtinFuncs = template.FuncMap{
 	"json":   func(v any) (template.JS, error) { return jsonJS(v) },
 	"island": island,
 	"bind":   func(field string, v any) Bound { return Bound{Field: field, Value: v} },
+	"list":   func(v ...any) []any { return v },
 	"event":  func(name string) Handler { return Handler{Name: name} },
 }
 
@@ -174,7 +181,13 @@ func (e *Engine) render(page any) (string, error) {
 
 // Page returns the handler of a live page. newPage makes a fresh
 // instance for each visitor.
+//
+// Page panics when the page's template names an @event handler the page
+// doesn't have, or calls one with the wrong number of arguments.
 func (e *Engine) Page(newPage func() any) http.Handler {
+	if err := e.checkHandlers(newPage()); err != nil {
+		panic(err)
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		page := newPage()
 		if m, ok := page.(Mounter); ok {
@@ -304,4 +317,34 @@ func newID() string {
 	var b [18]byte
 	_, _ = rand.Read(b[:])
 	return base64.RawURLEncoding.EncodeToString(b[:])
+}
+
+// checkHandlers checks the @event handlers a page's template file names
+// against the page's methods.
+func (e *Engine) checkHandlers(page any) error {
+	uses := e.handlers[templateName(page)+".html"]
+	if len(uses) == 0 {
+		return nil
+	}
+	pt := reflect.TypeOf(page)
+	var methods []string
+	for i := 0; i < pt.NumMethod(); i++ {
+		if m := pt.Method(i); m.Type.NumIn() >= 2 && m.Type.In(1) == ctxType && !reservedMethods[m.Name] {
+			methods = append(methods, m.Name)
+		}
+	}
+	for _, u := range uses {
+		m, ok := pt.MethodByName(u.name)
+		if !ok || reservedMethods[u.name] {
+			return fmt.Errorf("live: %s:%d: %T has no method %s%s", u.file, u.line, page, u.name, didYouMean(u.name, methods))
+		}
+		mt := m.Type // receiver first
+		if mt.NumIn() < 2 || mt.In(1) != ctxType || mt.NumOut() > 1 || mt.NumOut() == 1 && mt.Out(0) != errType {
+			return fmt.Errorf("live: %s:%d: %T.%s is not an event handler: it takes a context.Context first and returns nothing or an error", u.file, u.line, page, u.name)
+		}
+		if u.nargs >= 0 && u.nargs != mt.NumIn()-2 {
+			return fmt.Errorf("live: %s:%d: %s takes %d arguments, the template passes %d", u.file, u.line, u.name, mt.NumIn()-2, u.nargs)
+		}
+	}
+	return nil
 }

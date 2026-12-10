@@ -6,10 +6,10 @@ import (
 	"html/template"
 	"io/fs"
 	"path"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
-	"regexp"
 	"text/template/parse"
 )
 
@@ -47,7 +47,8 @@ type templateSet struct {
 
 // loadTemplates reads pages (*.html at the root) and components
 // (components/**/*.html), compiles component tags, and parses the result.
-func loadTemplates(fsys fs.FS, funcs ...template.FuncMap) (*template.Template, error) {
+func loadTemplates(fsys fs.FS, funcs ...template.FuncMap) (*template.Template, map[string][]handlerUse, error) {
+	handlers := map[string][]handlerUse{}
 	set := &templateSet{}
 	t := template.New("").Funcs(builtinFuncs).Funcs(set.funcs())
 	for _, f := range funcs {
@@ -77,7 +78,7 @@ func loadTemplates(fsys fs.FS, funcs ...template.FuncMap) (*template.Template, e
 		comps[name] = c
 		return nil
 	}); err != nil {
-		return nil, fmt.Errorf("live: %w", err)
+		return nil, nil, fmt.Errorf("live: %w", err)
 	}
 
 	type file struct{ name, src string }
@@ -87,12 +88,12 @@ func loadTemplates(fsys fs.FS, funcs ...template.FuncMap) (*template.Template, e
 	}
 	pages, err := fs.Glob(fsys, "*.html")
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	for _, p := range pages {
 		src, err := fs.ReadFile(fsys, p)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		files = append(files, file{p, string(src)})
 	}
@@ -102,8 +103,9 @@ func loadTemplates(fsys fs.FS, funcs ...template.FuncMap) (*template.Template, e
 		c := &compiler{file: f.name, comps: comps}
 		out, err := c.compile(f.src)
 		if err != nil {
-			return nil, fmt.Errorf("live: %w", err)
+			return nil, nil, fmt.Errorf("live: %w", err)
 		}
+		handlers[f.name] = c.handlers
 		var body string
 		switch {
 		case strings.HasPrefix(f.name, "components/"):
@@ -115,11 +117,11 @@ func loadTemplates(fsys fs.FS, funcs ...template.FuncMap) (*template.Template, e
 		}
 		body += c.slots.String()
 		if _, err := t.New(f.name).Parse(body); err != nil {
-			return nil, fmt.Errorf("live: %s: %w", f.name, err)
+			return nil, nil, fmt.Errorf("live: %s: %w", f.name, err)
 		}
 	}
 	set.t, set.comps = t, comps
-	return t, nil
+	return t, handlers, nil
 }
 
 // scan reads a component's {{props}} declaration and rewrites its
@@ -201,10 +203,11 @@ func (c *component) declare(args string, ln int) error {
 
 // compiler rewrites one file's component tags into template calls.
 type compiler struct {
-	file  string
-	comps map[string]*component
-	slots bytes.Buffer // {{define}}s of the file's slot contents
-	n     int
+	file     string
+	comps    map[string]*component
+	handlers []handlerUse
+	slots    bytes.Buffer // {{define}}s of the file's slot contents
+	n        int
 }
 
 func line(src string, i int) int { return strings.Count(src[:i], "\n") + 1 }
@@ -248,12 +251,83 @@ func (c *compiler) compileAt(file, src string, offset int) (string, error) {
 			}
 			out.WriteString(call)
 			i = end
+		case src[i] == '<' && i+1 < len(src) && isLetter(src[i+1]):
+			tag, err := readTag(src, i)
+			if err != nil {
+				out.WriteByte(src[i]) // not a tag after all, as in a<b
+				i++
+				continue
+			}
+			lower := strings.ToLower(tag.name)
+			if lower == "script" || lower == "style" {
+				end := strings.Index(strings.ToLower(src[tag.end:]), "</"+lower)
+				if end < 0 {
+					end = len(src) - tag.end
+				}
+				out.WriteString(src[i : tag.end+end])
+				i = tag.end + end
+				continue
+			}
+			if !hasEventAttr(tag) {
+				out.WriteString(src[i:tag.end])
+				i = tag.end
+				continue
+			}
+			attrs, err := c.compileAttrs(tag, line(file, offset+i))
+			if err != nil {
+				return "", err
+			}
+			out.WriteString("<" + tag.name)
+			for _, a := range attrs {
+				out.WriteString(" " + a.name)
+				if a.hasValue {
+					q := `"`
+					if strings.Contains(a.value, `"`) && !strings.Contains(a.value, "{{") {
+						q = "'"
+					}
+					out.WriteString("=" + q + a.value + q)
+				}
+			}
+			if tag.selfClosing {
+				out.WriteString(" />")
+			} else {
+				out.WriteString(">")
+			}
+			i = tag.end
 		default:
 			out.WriteByte(src[i])
 			i++
 		}
 	}
 	return out.String(), nil
+}
+
+func isLetter(b byte) bool { return 'a' <= b && b <= 'z' || 'A' <= b && b <= 'Z' }
+
+func hasEventAttr(t *tagToken) bool {
+	for _, a := range t.attrs {
+		if isEventAttr(a.name) {
+			return true
+		}
+	}
+	return false
+}
+
+// compileAttrs replaces a tag's @event attributes with lv-* ones.
+func (c *compiler) compileAttrs(t *tagToken, ln int) ([]tagAttr, error) {
+	var out []tagAttr
+	for _, a := range t.attrs {
+		if !isEventAttr(a.name) {
+			out = append(out, a)
+			continue
+		}
+		ev, err := c.eventAttrs(a, ln)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, ev...)
+	}
+	return out, nil
 }
 
 // call is the template call of one component tag.
@@ -303,8 +377,12 @@ func (c *compiler) call(file string, tag *tagToken, children string, childOffset
 		slots[""] = c.define(compiled)
 	}
 
+	attrs, err := c.compileAttrs(tag, ln)
+	if err != nil {
+		return "", err
+	}
 	var args []string
-	for _, a := range tag.attrs {
+	for _, a := range attrs {
 		key := a.name
 		expr := ""
 		switch {
@@ -318,6 +396,9 @@ func (c *compiler) call(file string, tag *tagToken, children string, childOffset
 			expr = "true"
 		default:
 			expr = interpolate(a.value)
+		}
+		if _, isProp := comp.props[key]; !isProp && !comp.attrs && strings.HasPrefix(key, "lv-") {
+			return "", fmt.Errorf("%s:%d: <%s>: events need the component to place {{attrs}} on an element", c.file, ln, tag.name)
 		}
 		if _, isProp := comp.props[key]; !isProp && !comp.attrs {
 			return "", fmt.Errorf("%s:%d: <%s %s>: no prop %q (props: %s)%s", c.file, ln, tag.name, a.name, key,
