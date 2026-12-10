@@ -1,0 +1,248 @@
+package live
+
+import (
+	"context"
+	"fmt"
+	"html/template"
+	"reflect"
+	"sort"
+	"strings"
+	"sync"
+	"unicode"
+)
+
+// Component is embedded by a stateless component: a struct whose fields
+// are its props and whose template is components/<name>.html.
+//
+//	type Button struct {
+//		live.Component
+//		Variant string `default:"secondary"`
+//		Children live.Node
+//	}
+//
+//	var _ = live.Register[Button]()
+type Component struct{ extra []attrKV }
+
+// LiveComponent is embedded by a component that keeps state and handles
+// its own events.
+type LiveComponent struct{ Component }
+
+// Node is rendered markup passed into a component: the field named
+// Children (or tagged live:"default") gets the tag's children, other Node
+// fields are named slots, <x-slot:footer> for Footer. An empty Node is
+// false in {{if}}.
+type Node = template.HTML
+
+// Attrs is a field that accepts any attribute the caller sets that isn't
+// a prop, for components that forward arbitrary attributes.
+type Attrs map[string]string
+
+type attrKV struct {
+	name  string
+	value any
+}
+
+// LiveAttrs renders the caller's extra attributes merged over the
+// element's own; templates get it from the compiler, not by hand.
+func (c *Component) LiveAttrs(own ...any) (template.HTMLAttr, error) {
+	var callerOrder []string
+	caller := map[string]any{}
+	if c != nil {
+		for _, a := range c.extra {
+			if _, seen := caller[a.name]; !seen {
+				callerOrder = append(callerOrder, a.name)
+			}
+			caller[a.name] = a.value
+		}
+	}
+	a, err := renderAttrs(map[string]any{"$attrs": caller, "$order": callerOrder}, own)
+	if a != "" {
+		a = " " + a // the compiler writes <tag{{$.LiveAttrs}}>
+	}
+	return a, err
+}
+
+// LiveClass is the caller's class attribute, with a leading space, for a
+// root element whose own class is computed with {{if}}.
+func (c *Component) LiveClass() string {
+	var out string
+	if c != nil {
+		for _, a := range c.extra {
+			if a.name == "class" && a.value != nil {
+				out = " " + fmt.Sprint(a.value)
+			}
+		}
+	}
+	return out
+}
+
+func (c *Component) liveComponent() *Component { return c }
+
+type componentHolder interface{ liveComponent() *Component }
+
+// componentType is a registered component.
+type componentType struct {
+	tag      string // "cart-item"
+	typ      reflect.Type
+	live     bool
+	props    map[string]propField // by attribute name
+	order    []string
+	slots    map[string]int // slot name ("" default) -> field index
+	attrs    int            // Attrs field index, or -1
+	defaults []func(v reflect.Value) error
+}
+
+type propField struct {
+	index    int
+	required bool
+	typ      reflect.Type
+}
+
+var registry = struct {
+	sync.Mutex
+	byTag map[string]*componentType
+}{byTag: map[string]*componentType{}}
+
+// Register makes T, a struct embedding Component or LiveComponent,
+// available in templates as <x-t> (CartItem is x-cart-item). Call it next
+// to the type, once: var _ = live.Register[CartItem]()
+//
+// Register panics when T is not a component, or when another type
+// already took its tag.
+func Register[T any]() struct{} {
+	t := reflect.TypeFor[T]()
+	ct, err := describe(t)
+	if err != nil {
+		panic(err)
+	}
+	registry.Lock()
+	defer registry.Unlock()
+	if prev, ok := registry.byTag[ct.tag]; ok {
+		if prev.typ == t {
+			return struct{}{}
+		}
+		panic(fmt.Sprintf("live: <x-%s> is both %s and %s; rename one", ct.tag, typeName(prev.typ), typeName(t)))
+	}
+	registry.byTag[ct.tag] = ct
+	return struct{}{}
+}
+
+func typeName(t reflect.Type) string { return t.PkgPath() + "." + t.Name() }
+
+var (
+	componentT     = reflect.TypeFor[Component]()
+	liveComponentT = reflect.TypeFor[LiveComponent]()
+	slotT          = reflect.TypeFor[Node]()
+	attrsT         = reflect.TypeFor[Attrs]()
+)
+
+func describe(t reflect.Type) (*componentType, error) {
+	if t.Kind() != reflect.Struct {
+		return nil, fmt.Errorf("live: Register[%s]: a component is a struct", t)
+	}
+	ct := &componentType{tag: kebab(t.Name()), typ: t, props: map[string]propField{}, slots: map[string]int{}, attrs: -1}
+	embeds := false
+	for i := 0; i < t.NumField(); i++ {
+		f := t.Field(i)
+		if f.Anonymous && (f.Type == componentT || f.Type == liveComponentT) {
+			embeds, ct.live = true, f.Type == liveComponentT
+			continue
+		}
+		if !f.IsExported() {
+			continue
+		}
+		tag := f.Tag.Get("live")
+		name, opts, _ := strings.Cut(tag, ",")
+		if name == "" || name == "required" || name == "default" || name == "client" {
+			if name != "" {
+				opts = name + "," + opts
+			}
+			name = kebab(f.Name)
+		}
+		switch f.Type {
+		case slotT:
+			if f.Name == "Children" || hasTagOption(opts, "default") {
+				ct.slots[""] = i
+			} else {
+				ct.slots[name] = i
+			}
+			continue
+		case attrsT:
+			ct.attrs = i
+			continue
+		}
+		ct.props[name] = propField{index: i, required: hasTagOption(opts, "required"), typ: f.Type}
+		ct.order = append(ct.order, name)
+		if def, ok := f.Tag.Lookup("default"); ok {
+			v, err := convert(f.Type, def)
+			if err != nil {
+				return nil, fmt.Errorf("live: %s.%s: default %q: %v", t.Name(), f.Name, def, err)
+			}
+			idx := i
+			ct.defaults = append(ct.defaults, func(s reflect.Value) error { s.Field(idx).Set(v); return nil })
+		}
+	}
+	if !embeds {
+		return nil, fmt.Errorf("live: Register[%s]: embed live.Component (stateless) or live.LiveComponent (stateful)", t.Name())
+	}
+	if !ct.live {
+		pt := reflect.PointerTo(t)
+		for i := 0; i < pt.NumMethod(); i++ {
+			m := pt.Method(i)
+			if m.Type.NumIn() >= 2 && m.Type.In(1) == ctxType {
+				return nil, fmt.Errorf("live: %s.%s handles events, so %s embeds live.LiveComponent, not live.Component", t.Name(), m.Name, t.Name())
+			}
+		}
+	}
+	return ct, nil
+}
+
+// registered is a snapshot of the registry.
+func registered() map[string]*componentType {
+	registry.Lock()
+	defer registry.Unlock()
+	out := make(map[string]*componentType, len(registry.byTag))
+	for k, v := range registry.byTag {
+		out[k] = v
+	}
+	return out
+}
+
+// newInstance builds a component for one use: defaults, Init, then props.
+func (ct *componentType) newInstance(ctx context.Context) (reflect.Value, error) {
+	v := reflect.New(ct.typ)
+	for _, d := range ct.defaults {
+		if err := d(v.Elem()); err != nil {
+			return v, err
+		}
+	}
+	if in, ok := v.Interface().(interface{ Init() }); ok {
+		in.Init()
+	}
+	return v, nil
+}
+
+// kebab turns CartItem into cart-item and HTMLView into html-view.
+func kebab(s string) string {
+	var b strings.Builder
+	rs := []rune(s)
+	for i, r := range rs {
+		if unicode.IsUpper(r) {
+			if i > 0 && (unicode.IsLower(rs[i-1]) || i+1 < len(rs) && unicode.IsLower(rs[i+1])) {
+				b.WriteByte('-')
+			}
+			r = unicode.ToLower(r)
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
+func sortedTags(m map[string]*componentType) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, "x-"+k)
+	}
+	sort.Strings(out)
+	return out
+}

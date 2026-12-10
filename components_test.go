@@ -39,17 +39,42 @@ func (s *shop) Template() string { return "shop" }
 
 func (s *shop) Remove(ctx context.Context, id int) error { return nil }
 
+type Button struct {
+	Component
+	Variant  string `default:"secondary"`
+	Disabled bool
+	Children Node
+}
+
+type Card struct {
+	Component
+	Title    string `live:",required"`
+	Children Node
+	Footer   Node
+}
+
+type Badge struct {
+	Component
+	N int
+}
+
+var (
+	_ = Register[Button]()
+	_ = Register[Card]()
+	_ = Register[Badge]()
+)
+
 var shopComponents = map[string]string{
-	"components/button.html":     `{{props "variant" "secondary" "disabled" false}}<button {{attrs "class" (print "btn btn-" .variant) "type" "button"}}{{if .disabled}} disabled{{end}}>{{slot}}</button>`,
-	"components/card.html":       `{{props "title" ""}}<section class="card"><h2>{{.title}}</h2>{{slot}}{{if hasSlot "footer"}}<footer>{{slot "footer"}}</footer>{{end}}</section>`,
-	"components/form/badge.html": `{{props "n" 0}}<b>{{.n}}</b>`,
+	"components/button.html":     `<button class="btn btn-{{.Variant}}" type="button" disabled="{{.Disabled}}">{{.Children}}</button>`,
+	"components/card.html":       `<section class="card"><h2>{{.Title}}</h2>{{.Children}}{{if .Footer}}<footer>{{.Footer}}</footer>{{end}}</section>`,
+	"components/form/badge.html": `<b>{{.N}}</b>`,
 }
 
 func TestComponents(t *testing.T) {
 	files := map[string]string{
 		"shop.html": `<x-card :title=".Title">
-<ul>{{range .Items}}<li id="item-{{.ID}}">{{.Name}} <x-button variant="danger" class="sm" id="rm-{{.ID}}" lv-click="Remove" lv-value-id="{{.ID}}">Remove {{.Name}}</x-button></li>{{end}}</ul>
-<x-slot:footer><x-button :disabled=".Busy">Save</x-button> <x-form.badge :n="len .Items" /></x-slot:footer>
+<ul>{{range .Items}}<li id="item-{{.ID}}">{{.Name}} <x-button variant="danger" class="sm" id="rm-{{.ID}}" @click="Remove(.ID)">Remove {{.Name}}</x-button></li>{{end}}</ul>
+<x-slot:footer><x-button :disabled=".Busy">Save</x-button> <x-badge :n="len .Items" /></x-slot:footer>
 </x-card>`,
 	}
 	for k, v := range shopComponents {
@@ -58,7 +83,7 @@ func TestComponents(t *testing.T) {
 	got := renderPage(t, files, &shop{Title: "Cart <1>", Items: []item{{1, "Pen"}, {2, "Ink"}}, Busy: true})
 	for _, want := range []string{
 		`<section class="card"><h2>Cart &lt;1&gt;</h2>`,
-		`<li id="item-1">Pen <button class="btn btn-danger sm" type="button" id="rm-1" lv-click="Remove" lv-value-id="1">Remove Pen</button></li>`,
+		`<li id="item-1">Pen <button class="btn btn-danger sm" type="button" id="rm-1" lv-click="Remove" lv-click-args="[1]">Remove Pen</button></li>`,
 		`<footer><button class="btn btn-secondary" type="button" disabled>Save</button> <b>2</b></footer>`,
 	} {
 		if !strings.Contains(got, want) {
@@ -69,12 +94,18 @@ func TestComponents(t *testing.T) {
 
 func TestComponentErrors(t *testing.T) {
 	cases := map[string]string{
-		`<x-buton>Save</x-buton>`:                  `shop.html:1: <x-buton>: no component "buton" in components/ (did you mean x-button?)`,
-		`<x-card titel="a">x</x-card>`:             `shop.html:1: <x-card titel>: no prop "titel" (props: title) (did you mean title?)`,
-		"\n\n<x-card title=\"a\">x":                `shop.html:3: <x-card>: no </x-card>`,
-		`<x-button :disabled="">x</x-button>`:      `an expression is empty`,
-		`<x-slot:footer>x</x-slot:footer>`:         `belongs directly inside a component tag`,
-		`<x-button :disabled=".Nope">x</x-button>`: `can't evaluate field Nope`,
+		`<x-buton>Save</x-buton>`:                `shop.html:1: <x-buton>: no component "buton" (did you mean x-button?)`,
+		`<x-card title="a" titel="a">x</x-card>`: `shop.html:1: <x-card titel>: Card has no prop "titel" and <section> takes no such attribute (did you mean title?)`,
+		`<x-card>x</x-card>`:                     `shop.html:1: <x-card>: title is required`,
+		`<x-badge n="two" />`:                    `<x-badge n="two">`,
+		`<x-badge n />`:                          `give n a value`,
+		`<x-badge>x</x-badge>`:                   `Badge has no Children live.Node field`,
+		`<x-card title="a"><x-slot:foot>x</x-slot:foot></x-card>`: `Card has no slot "foot" (add a live.Node field Foot) (did you mean footer?)`,
+		`<x-button :disabled="len .Items">x</x-button>`:           `a int doesn't fit Button.Disabled, a bool`,
+		"\n\n<x-card title=\"a\">x":                               `shop.html:3: <x-card>: no </x-card>`,
+		`<x-button :disabled="">x</x-button>`:                     `an expression is empty`,
+		`<x-slot:footer>x</x-slot:footer>`:                        `belongs directly inside a component tag`,
+		`<x-button :disabled=".Nope">x</x-button>`:                `can't evaluate field Nope`,
 	}
 	for src, want := range cases {
 		files := map[string]string{"shop.html": src}
@@ -95,20 +126,59 @@ func TestComponentErrors(t *testing.T) {
 	}
 }
 
+type Link struct {
+	Component
+	Rest Attrs
+}
+
+var _ = Register[Link]()
+
 func TestComponentAttrsSafety(t *testing.T) {
-	files := map[string]string{"shop.html": `<x-button onclick="alert(1)">x</x-button>`}
-	for k, v := range shopComponents {
-		files[k] = v
+	for _, src := range []string{`<x-button onclick="alert(1)">x</x-button>`, `<x-link onClick="alert(1)" />`} {
+		files := map[string]string{"shop.html": src, "components/link.html": `<a>{{len .Rest}}</a>`}
+		for k, v := range shopComponents {
+			files[k] = v
+		}
+		if _, err := engineWith(t, files); err == nil || !strings.Contains(err.Error(), "use @click") {
+			t.Errorf("%s fell through: %v", src, err)
+		}
 	}
-	fsys := fstest.MapFS{}
-	for k, v := range files {
-		fsys[k] = &fstest.MapFile{Data: []byte(v)}
+	// Attrs takes anything else, and the root still gets it.
+	got := renderPage(t, map[string]string{"shop.html": `<x-link href="/x" data-n="1" />`, "components/link.html": `<a class="l">{{len .Rest}}</a>`}, &shop{})
+	if want := `<a class="l" href="/x" data-n="1">2</a>`; !strings.Contains(got, want) {
+		t.Errorf("got %s, want %s", got, want)
 	}
-	e, err := New(Config{Templates: fsys})
-	if err != nil {
-		t.Fatal(err)
+}
+
+type Field struct {
+	Component
+	Label string
+	Hint  string
+}
+
+func (f *Field) Init() { f.Hint = "optional" }
+
+var _ = Register[Field]()
+
+func TestComponentRoot(t *testing.T) {
+	files := map[string]string{
+		"shop.html": `<x-field label="Name" class="wide" name="n" placeholder="{{.Title}}" />`,
+		// Two roots: the attrs marker picks the element extras land on.
+		"components/field.html": `<label>{{.Label}}</label>
+<input attrs class="in {{if .Hint}}hinted{{end}}" type="text">`,
 	}
-	if _, err := e.render(&shop{}); err == nil || !strings.Contains(err.Error(), "not an attribute name") {
-		t.Fatalf("onclick fell through: %v", err)
+	got := renderPage(t, files, &shop{Title: "Pen"})
+	for _, want := range []string{
+		`<label>Name</label>`,
+		`<input type="text" name="n" placeholder="Pen" class="in hinted wide">`,
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("missing\n  %s\nin\n  %s", want, got)
+		}
+	}
+	// Without the marker, two roots take no extras.
+	files["components/field.html"] = `<label>{{.Label}}</label><input>`
+	if _, err := engineWith(t, files); err == nil || !strings.Contains(err.Error(), "mark an element in its template with attrs") {
+		t.Errorf("got %v", err)
 	}
 }
