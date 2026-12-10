@@ -56,16 +56,25 @@ func TestEvent(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
+	b := newBrowser()
+	b.apply(t, s.Render().Trees)
 
+	// The page's tree changes in its one dynamic.
 	p := s.Event(ctx, "Add", map[string]any{"n": "2"})
-	if p.HTML != "<p>2</p>" || p.Error != "" || len(p.JS) != 1 {
-		t.Fatalf("Add: %+v", p)
+	if got := jsonOf(p.Trees); got != `[{"id":"c0","tree":{"u":{"0":"2"}}}]` || p.Error != "" || len(p.JS) != 1 {
+		t.Fatalf("Add: %s %+v", got, p)
 	}
-	if p := s.Event(ctx, "Noop", nil); p.HTML != "" {
-		t.Fatalf("unchanged page sent HTML: %+v", p)
+	b.apply(t, p.Trees)
+	if b.html("c0") != "<p>2</p>" {
+		t.Fatalf("browser: %s", b.html("c0"))
 	}
-	if p := s.Event(ctx, "Set", map[string]any{"value": "7"}); p.HTML != "<p>7</p>" {
-		t.Fatalf("Set: %+v", p)
+	if p := s.Event(ctx, "Noop", nil); len(p.Trees) != 0 {
+		t.Fatalf("unchanged page sent a change: %+v", p)
+	}
+	p = s.Event(ctx, "Set", map[string]any{"value": "7"})
+	b.apply(t, p.Trees)
+	if b.html("c0") != "<p>7</p>" {
+		t.Fatalf("Set: %s", b.html("c0"))
 	}
 	if p := s.Event(ctx, "Add", map[string]any{"n": "500"}); p.Error != "too many" {
 		t.Fatalf("public error: %+v", p)
@@ -130,12 +139,19 @@ func TestSocket(t *testing.T) {
 	defer c.CloseNow()
 	var reply serverMsg
 	_ = wsjson.Write(ctx, c, clientMsg{T: "join", S: string(m[1])})
-	if err := wsjson.Read(ctx, c, &reply); err != nil || reply.T != "ok" {
+	reply = serverMsg{}
+	if err := wsjson.Read(ctx, c, &reply); err != nil || reply.T != "render" {
 		t.Fatalf("join: %+v %v", reply, err)
 	}
+	b := newBrowser()
+	b.apply(t, reply.Trees)
 	_ = wsjson.Write(ctx, c, clientMsg{T: "event", Ref: 1, Name: "Add", Args: map[string]any{"n": "3"}})
-	if err := wsjson.Read(ctx, c, &reply); err != nil || reply.HTML != "<p>3</p>" || reply.Ref != 1 {
+	reply = serverMsg{}
+	if err := wsjson.Read(ctx, c, &reply); err != nil || reply.Ref != 1 {
 		t.Fatalf("event: %+v %v", reply, err)
+	}
+	if b.apply(t, reply.Trees); b.html("c0") != "<p>3</p>" {
+		t.Fatalf("event: %s", b.html("c0"))
 	}
 
 	// A session joins once.
@@ -145,6 +161,7 @@ func TestSocket(t *testing.T) {
 	}
 	defer c2.CloseNow()
 	_ = wsjson.Write(ctx, c2, clientMsg{T: "join", S: string(m[1])})
+	reply = serverMsg{}
 	if err := wsjson.Read(ctx, c2, &reply); err != nil || reply.T != "reload" {
 		t.Fatalf("second join: %+v %v", reply, err)
 	}
@@ -159,21 +176,28 @@ func TestSocket(t *testing.T) {
 			t.Fatal(err)
 		}
 		_ = wsjson.Write(ctx, c3, clientMsg{T: "join", S: string(m[1])})
+		reply = serverMsg{}
 		if err := wsjson.Read(ctx, c3, &reply); err != nil {
 			t.Fatal(err)
 		}
-		if reply.T == "ok" {
+		if reply.T == "render" {
 			break
 		}
 		c3.CloseNow()
 		time.Sleep(10 * time.Millisecond) // the old socket is still closing
 	}
 	defer c3.CloseNow()
-	if reply.T != "ok" {
+	if reply.T != "render" {
 		t.Fatalf("rejoin: %+v", reply)
 	}
+	// The rejoin's render is the page as it now is.
+	rb := newBrowser()
+	if rb.apply(t, reply.Trees); rb.html("c0") != "<p>3</p>" {
+		t.Fatalf("rejoin: %s", rb.html("c0"))
+	}
 	_ = wsjson.Write(ctx, c3, clientMsg{T: "resync", Ref: 2})
-	if err := wsjson.Read(ctx, c3, &reply); err != nil || reply.HTML != "<p>3</p>" {
+	reply = serverMsg{}
+	if err := wsjson.Read(ctx, c3, &reply); err != nil || reply.T != "render" {
 		t.Fatalf("resync after rejoin: %+v %v", reply, err)
 	}
 }

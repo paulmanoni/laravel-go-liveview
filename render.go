@@ -57,7 +57,7 @@ func (e *Engine) execute(t *template.Template, r *renderPass, name string, root 
 	r.enter(root, path, cid)
 	defer r.done()
 	var buf bytes.Buffer
-	if err := t.ExecuteTemplate(&buf, name, root); err != nil {
+	if err := executeTo(t, &buf, name, root); err != nil {
 		return "", err
 	}
 	return buf.String(), nil
@@ -98,6 +98,15 @@ func (s *templateSet) funcs() template.FuncMap {
 			return template.HTMLAttr(`lv-scope="` + f.cid + `"`), nil
 		},
 		"xnew": s.xnew,
+		// lvC and lvE mark a live component's render, for its own tree.
+		"lvC": func(root any) (template.HTML, error) {
+			f, err := frameOf(root)
+			if err != nil {
+				return "", err
+			}
+			return template.HTML(mInst + f.cid + "\x00"), nil
+		},
+		"lvE": func() template.HTML { return template.HTML(mInstEnd) },
 	}
 }
 
@@ -190,7 +199,7 @@ func (s *templateSet) xnew(root, dot any, tag, site string, kv ...any) (any, err
 			r.dots = append(r.dots, dot)
 			inLive := ct.live || len(r.slotLive) > 0 && r.slotLive[len(r.slotLive)-1]
 			r.slotLive = append(r.slotLive, inLive)
-			err := s.t.ExecuteTemplate(&buf, val.(string), root)
+			err := executeTo(s.t, &buf, val.(string), root)
 			r.dots = r.dots[:len(r.dots)-1]
 			r.slotLive = r.slotLive[:len(r.slotLive)-1]
 			if err != nil {

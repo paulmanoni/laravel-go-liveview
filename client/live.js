@@ -33,7 +33,6 @@
     const queue = [];
     let joined = false;
     let retry = 0;
-    let rejoin = false;
 
     const send = (msg) => {
       msg.ref = ++ref;
@@ -42,6 +41,7 @@
     };
     root.lvSend = send;
     root.lvIslands = new Map();
+    root.lvTrees = { statics: {}, strs: {}, trees: {} };
     roots.push(root);
     mountIslands(root);
 
@@ -54,15 +54,15 @@
       ws.onmessage = (ev) => {
         const msg = JSON.parse(ev.data);
         if (msg.t === "reload") return location.reload();
+        // The join's reply is every tree, as the server now has it.
         if (!joined) {
           joined = true;
           retry = 0;
           root.classList.add("lv-connected");
-          if (rejoin) send({ t: "resync" });
           queue.splice(0).forEach((m) => ws.send(JSON.stringify(m)));
-          return;
         }
-        if (!apply(root, msg)) send({ t: "resync" });
+        // A failed render is not retried: that would loop.
+        if (!apply(root, msg) && msg.t !== "render") send({ t: "resync" });
         syncBinds(root);
         settle(root, msg.ref);
         mountIslands(root);
@@ -72,7 +72,6 @@
         // Replies in flight are lost: clear their busy state.
         for (const r of [...root.lvBusy.keys()]) settle(root, r);
         joined = false;
-        rejoin = true;
         setTimeout(connect, Math.min(10000, 250 * 2 ** retry++));
       };
     };
@@ -209,26 +208,15 @@
     return args;
   }
 
-  // apply applies a reply; false means the DOM drifted from the
-  // server's copy and the page needs a resync.
+  // apply applies a reply's trees; false means the browser's copy drifted
+  // from the server's and the page needs a resync.
   function apply(root, msg) {
     let ok = true;
-    // A live component's patch addresses its own element.
-    let target = root;
-    if (msg.c) {
-      target = root.querySelector('[data-lv-c="' + msg.c + '"]');
-      if (!target) return false;
-    }
-    if (msg.html != null && msg.html !== "") {
-      const next = document.createElement("div");
-      next.innerHTML = msg.html;
-      if (msg.c) morph(target, next.firstElementChild);
-      else morphChildren(root, next);
-    }
-    if (msg.ops) {
+    if (msg.trees) {
       try {
-        for (const op of msg.ops) patch(target, op, root);
+        ok = applyTrees(root, msg.t === "render", msg.trees);
       } catch (e) {
+        console.error("live:", e);
         ok = false;
       }
     }
@@ -238,6 +226,163 @@
     }
     for (const cmd of msg.js || []) run(root, cmd);
     return ok;
+  }
+
+  // Render trees. The browser keeps each live instance's tree (the page
+  // is "c0"), the statics and the long strings it was sent, applies the
+  // server's changes to them, and morphs the instances that changed.
+  //
+  //   frame   {t, s?, d}   statics id (s the first time), dynamics
+  //   block   {c: [frame]} a loop's items
+  //   ref     {id}         a live instance, rendered from its own tree
+  //   string  "…" or {r, v?} (a long string kept by id)
+  //   change  {u: {i: x}}  dynamics i changed
+  //           {k: steps}   a loop: n keep, -n skip, frame new,
+  //                        {u} changed, {m: i, u?} the old item i moved
+  //           {p: steps}   a long string by tokens: n keep, -n skip, "…"
+  function applyTrees(root, full, entries) {
+    const st = root.lvTrees;
+    if (full) {
+      st.statics = {};
+      st.strs = {};
+      st.trees = {};
+    }
+    const changed = [];
+    for (const e of entries) {
+      if (e.html != null) st.trees[e.id] = { html: e.html };
+      else if (e.full || full) st.trees[e.id] = decode(st, e.tree);
+      else {
+        const old = st.trees[e.id];
+        if (!old || !old.d) return false;
+        st.trees[e.id] = change(st, old, e.tree);
+      }
+      changed.push(e.id);
+    }
+    if (full || changed.includes("c0")) {
+      morphChildren(root, frag(treeHTML(st, "c0")), root);
+      return true;
+    }
+    // Parents come first; a parent's morph already brought its children.
+    const done = new Set();
+    for (const id of changed) {
+      const el = root.querySelector('[data-lv-c="' + id + '"]');
+      if (!el || done.has(el)) continue;
+      const next = frag(treeHTML(st, id)).firstElementChild;
+      if (!next) return false;
+      morph(el, next, root);
+      for (const c of el.querySelectorAll("[data-lv-c]")) done.add(c);
+    }
+    return true;
+  }
+
+  function decode(st, v) {
+    if (typeof v === "string") return v;
+    if (v.id != null) return { ref: v.id };
+    if (v.r != null) {
+      if (v.v != null) st.strs[v.r] = v.v;
+      if (!(v.r in st.strs)) throw new Error("live: unknown string " + v.r);
+      return st.strs[v.r];
+    }
+    if (v.c) return { c: v.c.map((x) => decode(st, x)) };
+    if (v.s) st.statics[v.t] = v.s;
+    const s = st.statics[v.t];
+    if (!s || s.length !== v.d.length + 1) throw new Error("live: unknown statics " + v.t);
+    return { t: v.t, s, d: v.d.map((x) => decode(st, x)) };
+  }
+
+  function change(st, f, v) {
+    const d = f.d.slice();
+    for (const [i, x] of Object.entries(v.u)) d[i] = changeDyn(st, d[i], x);
+    return { t: f.t, s: f.s, d };
+  }
+
+  function changeDyn(st, old, x) {
+    if (typeof x === "string") return x;
+    if (x.u) return change(st, old, x);
+    if (x.k) return loop(st, old, x.k);
+    if (x.p) return applyTokens(old, x.p);
+    return decode(st, x);
+  }
+
+  function loop(st, old, steps) {
+    const items = [];
+    let cur = 0;
+    for (const step of steps) {
+      if (typeof step === "number") {
+        if (step > 0) items.push(...old.c.slice(cur, cur + step));
+        cur += Math.abs(step);
+      } else if (step.m != null) {
+        const it = old.c[step.m];
+        items.push(step.u ? change(st, it, step) : it);
+      } else if (step.u) {
+        items.push(change(st, old.c[cur++], step));
+      } else {
+        items.push(decode(st, step));
+      }
+    }
+    return { c: items };
+  }
+
+  // tokens splits markup after each > and " (or &#34;) and before each <;
+  // the server splits the same way.
+  function tokens(s) {
+    const out = [];
+    let start = 0;
+    for (let i = 0; i < s.length; i++) {
+      const ch = s[i];
+      if (ch === "<" && i > start) {
+        out.push(s.slice(start, i));
+        start = i;
+      } else if (ch === ">" || ch === '"') {
+        out.push(s.slice(start, i + 1));
+        start = i + 1;
+      } else if (s.startsWith("&#34;", i)) {
+        out.push(s.slice(start, i + 5));
+        start = i + 5;
+        i += 4;
+      }
+    }
+    if (start < s.length) out.push(s.slice(start));
+    return out;
+  }
+
+  function applyTokens(old, steps) {
+    if (typeof old !== "string") throw new Error("live: token patch on a non-string");
+    const toks = tokens(old);
+    let out = "";
+    let cur = 0;
+    for (const step of steps) {
+      if (typeof step === "string") out += step;
+      else {
+        if (step > 0) out += toks.slice(cur, cur + step).join("");
+        cur += Math.abs(step);
+      }
+    }
+    return out;
+  }
+
+  function treeHTML(st, id) {
+    const parts = [];
+    const write = (n) => {
+      if (typeof n === "string") parts.push(n);
+      else if (n.html != null) parts.push(n.html);
+      else if (n.ref != null) {
+        const t = st.trees[n.ref];
+        if (!t) throw new Error("live: unknown instance " + n.ref);
+        write(t);
+      } else if (n.c) n.c.forEach(write);
+      else {
+        for (let i = 0; i < n.d.length; i++) {
+          parts.push(n.s[i]);
+          write(n.d[i]);
+        }
+        parts.push(n.s[n.d.length]);
+      }
+    };
+    const t = st.trees[id];
+    if (!t) throw new Error("live: unknown instance " + id);
+    write(t);
+    return parts.join("");
   }
 
   function parse(el, attr) {
@@ -289,15 +434,6 @@
     }
   }
 
-  function at(root, path) {
-    let n = root;
-    for (const i of path) {
-      n = n.childNodes[i];
-      if (!n) throw new Error("live: path");
-    }
-    return n;
-  }
-
   function frag(html) {
     const t = document.createElement("template");
     t.innerHTML = html;
@@ -310,36 +446,6 @@
     const s = el.closest("[lv-scope],[data-lv-c]");
     if (!s || !root.contains(s)) return "";
     return s.hasAttribute("lv-scope") ? s.getAttribute("lv-scope") : s.getAttribute("data-lv-c");
-  }
-
-  function patch(base, op, root) {
-    root = root || base;
-    const n = at(base, op[1]);
-    switch (op[0]) {
-      case "t": n.nodeValue = op[2]; break;
-      case "a": {
-        for (const [k, v] of Object.entries(op[2] || {})) {
-          n.setAttribute(k, v);
-          if (k === "data-lv-props" && root.lvIslands.has(n)) {
-            const inst = root.lvIslands.get(n);
-            if (inst && inst.update) inst.update(islandProps(root, n));
-          }
-          if (n !== document.activeElement) {
-            if (k === "value" && "value" in n) n.value = v;
-            if (k === "checked") n.checked = true;
-          }
-        }
-        for (const k of op[3] || []) {
-          n.removeAttribute(k);
-          if (k === "checked" && n !== document.activeElement) n.checked = false;
-        }
-        break;
-      }
-      case "r": n.replaceWith(frag(op[2])); break;
-      case "h": n.replaceChildren(frag(op[2])); break;
-      case "+": n.append(frag(op[2])); break;
-      case "-": for (let i = 0; i < op[2]; i++) n.lastChild.remove(); break;
-    }
   }
 
   function run(root, cmd) {
@@ -360,7 +466,7 @@
 
   // morphChildren makes from's children match to's, keeping nodes in
   // place where it can so focus, selection and listeners survive.
-  function morphChildren(from, to) {
+  function morphChildren(from, to, root) {
     const keyed = new Map();
     for (const c of from.children) if (c.id) keyed.set(c.id, c);
     let cur = from.firstChild;
@@ -370,7 +476,7 @@
       else if (cur && same(cur, want)) match = cur;
       if (match) {
         if (match !== cur) from.insertBefore(match, cur);
-        morph(match, want);
+        morph(match, want, root);
         cur = match.nextSibling;
       } else {
         from.insertBefore(want, cur);
@@ -387,20 +493,27 @@
     return a.nodeType === b.nodeType && a.nodeName === b.nodeName && (a.nodeType !== 1 || !b.id || a.id === b.id);
   }
 
-  function morph(from, to) {
+  function morph(from, to, root) {
     if (from.nodeType !== 1) {
       if (from.nodeValue !== to.nodeValue) from.nodeValue = to.nodeValue;
       return;
     }
-    if (from.hasAttribute("lv-ignore")) return;
+    const island = root.lvIslands.get(from);
+    if (from.hasAttribute("lv-ignore") && !island) return;
+    const props = from.getAttribute("data-lv-props");
     for (const a of Array.from(from.attributes)) if (!to.hasAttribute(a.name)) from.removeAttribute(a.name);
     for (const a of to.attributes) if (from.getAttribute(a.name) !== a.value) from.setAttribute(a.name, a.value);
+    // An island owns its children: it hears new props, nothing more.
+    if (from.hasAttribute("lv-ignore")) {
+      if (island && island.update && from.getAttribute("data-lv-props") !== props) island.update(islandProps(root, from));
+      return;
+    }
     const focused = from === document.activeElement;
     if ((from.tagName === "INPUT" || from.tagName === "TEXTAREA" || from.tagName === "SELECT") && !focused) {
       if (from.type === "checkbox" || from.type === "radio") from.checked = to.hasAttribute("checked");
       else from.value = to.getAttribute("value") ?? to.value ?? "";
     }
-    morphChildren(from, to);
+    morphChildren(from, to, root);
   }
 
   const boot = () => document.querySelectorAll("[data-lv-root]").forEach(start);

@@ -41,14 +41,17 @@ func TestIsland(t *testing.T) {
 		}
 	}
 	ctx := context.Background()
+	b := newBrowser()
+	b.apply(t, s.Render().Trees)
 	p := s.Event(ctx, SetEvent, map[string]any{"field": "Picked", "value": "tue"})
-	if p.Error != "" || len(p.Ops) == 0 {
+	if p.Error != "" || len(p.Trees) == 0 {
 		t.Fatalf("set: %+v", p)
 	}
-	// The island's props attribute changes with the field.
-	if !strings.Contains(opsString(p.Ops), "data-lv-props") {
-		t.Fatalf("props not patched: %v", p.Ops)
+	// The island's props change with the field.
+	if b.apply(t, p.Trees); !strings.Contains(b.html("c0"), `&#34;picked&#34;:&#34;tue&#34;`) {
+		t.Fatalf("props not patched: %s", b.html("c0"))
 	}
+	b.same(t, s)
 	for _, field := range []string{"Note", "Days", "missing", ""} {
 		if p := s.Event(ctx, SetEvent, map[string]any{"field": field, "value": "x"}); !strings.Contains(p.Error, "not writable") {
 			t.Fatalf("set %q: %+v", field, p)
@@ -57,20 +60,6 @@ func TestIsland(t *testing.T) {
 	if s.page.(*planner).Note != "" {
 		t.Fatal("untagged field written")
 	}
-}
-
-func opsString(ops []Op) string {
-	var sb strings.Builder
-	for _, op := range ops {
-		for _, x := range op {
-			if m, ok := x.(map[string]string); ok {
-				for k := range m {
-					sb.WriteString(k + " ")
-				}
-			}
-		}
-	}
-	return sb.String()
 }
 
 func TestIslandTag(t *testing.T) {

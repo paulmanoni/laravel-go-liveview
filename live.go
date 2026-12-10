@@ -22,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"html/template"
+	"io"
 	"io/fs"
 	"net/http"
 	"reflect"
@@ -166,9 +167,10 @@ func templateName(page any) string {
 	return strings.ToLower(rt.Name())
 }
 
-// render renders a page outside any session.
+// render renders a page outside any session, as plain HTML.
 func (e *Engine) render(page any) (string, error) {
-	return e.renderPage(context.Background(), nil, page)
+	out, err := e.renderPage(context.Background(), nil, page)
+	return stripMarkers(out), err
 }
 
 // renderPage renders page; with a session, its live components keep
@@ -237,7 +239,12 @@ func (e *Engine) writeDocument(w http.ResponseWriter, page any, content string) 
 	if err != nil {
 		return err
 	}
-	return t.ExecuteTemplate(w, e.cfg.Layout, data)
+	var b strings.Builder
+	if err := executeTo(t, &b, e.cfg.Layout, data); err != nil {
+		return err
+	}
+	_, err = io.WriteString(w, stripMarkers(b.String()))
+	return err
 }
 
 var defaultLayout = template.Must(template.New("layout").Parse(`<!doctype html>

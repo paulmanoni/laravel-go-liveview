@@ -120,14 +120,16 @@ func TestPageAndSocket(t *testing.T) {
 	}
 	defer c.CloseNow()
 	_ = wsjson.Write(ctx, c, map[string]any{"t": "join", "s": sid})
-	if err := wsjson.Read(ctx, c, &reply); err != nil || reply["t"] != "ok" {
+	if err := wsjson.Read(ctx, c, &reply); err != nil || (reply["t"] != "render" && reply["t"] != "ok") {
 		t.Fatalf("join: %v %v", reply, err)
 	}
 	_ = wsjson.Write(ctx, c, map[string]any{"t": "event", "ref": 1, "name": "Add", "args": map[string]any{"n": "2"}})
 	if err := wsjson.Read(ctx, c, &reply); err != nil || reply["error"] != nil {
 		t.Fatalf("event: %v %v", reply, err)
 	}
-	if got := fmt.Sprint(reply["ops"]); got != "[[t [1 0] 2]]" {
+	// The count's new value, as a tree change ({"u":{…:"2"}}) or, from a
+	// core before render trees, a text op.
+	if got := fmt.Sprint(reply["trees"], reply["ops"]); !strings.Contains(got, "2") {
 		t.Fatalf("event reply: %v", reply)
 	}
 }

@@ -277,18 +277,21 @@ page. It renders in the browser; the server sends its props.
 - `Title() string` sets the default layout's `<title>`.
 - `live.Errorf` returns an error whose text the visitor sees; other errors
   show a generic message (full text with `Config.Dev`).
-- **Patches.** After an event the server diffs the new HTML against what
-  the browser holds and sends DOM ops (a changed text, attributes, an
-  appended row). A one-cell change in a 1,000-row table is a 71-byte
-  frame. When the ops would be larger than the page, it sends the page.
-- Give list items an `id`: a reordered keyed list is replaced as a whole
-  instead of patched row by row.
-- Don't change the DOM inside a live page from other JavaScript, except
-  under an element marked `lv-ignore`; if a patch no longer fits the DOM,
-  the client asks for the whole page again.
+- **Patches.** Templates render to trees: the static markup, sent once
+  per connection, and the dynamic values. After an event the server sends
+  only the values that changed. Loops send keep, skip, move and new-item
+  steps; long strings are sent once and then referred to by id, or patched
+  by tokens when they change a little. A one-cell change in a 1,000-row
+  table is a 70-byte frame. Each live component has its own tree, so an
+  event in one re-sends nothing of the others.
+- Give list items an `id` (or `key`) on their first element: a reordered
+  list then moves its items instead of re-sending them.
+- The browser morphs only the components whose trees changed. Don't change
+  the DOM inside a live page from other JavaScript, except under an
+  element marked `lv-ignore`.
 - **Reconnects.** When the socket drops, the client joins again with
   backoff; the server keeps the session for `Config.SessionTTL` and sends
-  the page as it now is. Events made while offline are sent after it
+  every tree as it now is. Events made while offline are sent after it
   rejoins. If the session is gone (a restart), the page reloads.
 - `Config.Owner` ties a page's socket to whoever rendered it (the Laravel
   package sets it to the session and user).
