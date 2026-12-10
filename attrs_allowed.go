@@ -68,12 +68,3 @@ func extraAllowed(key, rootTag string) bool {
 	}
 	return tagAttrs[rootTag][key]
 }
-
-func hasAttrNamed(t *tagToken, name string) bool {
-	for _, a := range t.attrs {
-		if a.name == name {
-			return true
-		}
-	}
-	return false
-}
