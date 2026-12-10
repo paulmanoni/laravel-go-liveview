@@ -16,71 +16,33 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
-	"strings"
+
+	"github.com/paulmanoni/laravel-go-liveview/internal/devtool"
 )
 
 func main() {
 	if len(os.Args) < 2 {
 		usage()
 	}
-	cmd, args := os.Args[1], os.Args[2:]
-	root, err := moduleRoot()
-	if err != nil {
-		fatal(err)
-	}
-	ov := newOverlay(root)
-	switch cmd {
-	case "overlay":
-		if _, err := ov.refresh(); err != nil {
-			fatal(err)
-		}
-		fmt.Println(ov.file())
-	case "clean":
-		if err := os.RemoveAll(ov.dir); err != nil {
-			fatal(err)
-		}
-	case "dev":
-		if err := dev(ov, args); err != nil {
-			fatal(err)
-		}
-	case "build", "run", "test", "vet", "install", "list":
-		if _, err := ov.refresh(); err != nil {
-			fatal(err)
-		}
-		c := exec.Command("go", append([]string{cmd, "-overlay=" + ov.file()}, args...)...)
-		c.Stdin, c.Stdout, c.Stderr = os.Stdin, os.Stdout, os.Stderr
-		if err := c.Run(); err != nil {
-			if e, ok := err.(*exec.ExitError); ok {
-				os.Exit(e.ExitCode())
-			}
-			fatal(err)
-		}
-	default:
+	err := devtool.Run(os.Args[1], os.Args[2:])
+	switch {
+	case err == nil:
+	case errors.Is(err, devtool.ErrUsage):
 		usage()
+	default:
+		if e, ok := errors.AsType[*exec.ExitError](err); ok {
+			os.Exit(e.ExitCode())
+		}
+		fmt.Fprintln(os.Stderr, "live:", err)
+		os.Exit(1)
 	}
-}
-
-func moduleRoot() (string, error) {
-	out, err := exec.Command("go", "env", "GOMOD").Output()
-	if err != nil {
-		return "", fmt.Errorf("go env GOMOD: %w", err)
-	}
-	mod := strings.TrimSpace(string(out))
-	if mod == "" || mod == os.DevNull {
-		return "", fmt.Errorf("not inside a Go module")
-	}
-	return strings.TrimSuffix(mod, string(os.PathSeparator)+"go.mod"), nil
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: live dev | build | run | test | vet | install | list | overlay | clean [go args]")
+	fmt.Fprintln(os.Stderr, "usage: "+devtool.Usage)
 	os.Exit(2)
-}
-
-func fatal(err error) {
-	fmt.Fprintln(os.Stderr, "live:", err)
-	os.Exit(1)
 }

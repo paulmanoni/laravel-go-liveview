@@ -24,8 +24,10 @@ import (
 	"unicode"
 
 	live "github.com/paulmanoni/laravel-go-liveview"
+	"github.com/paulmanoni/laravel-go-liveview/internal/devtool"
 	"go.laravel.com"
 	"go.laravel.com/config"
+	"go.laravel.com/console"
 	"go.laravel.com/routing"
 	"go.laravel.com/session"
 	"go.laravel.com/web"
@@ -44,6 +46,7 @@ type Package struct {
 	engine *live.Engine
 	err    error
 	web    *routing.Router
+	dev    bool // this process runs live:dev
 }
 
 // New returns the package; Templates default to resources/views/live.
@@ -79,6 +82,23 @@ func Live(path string, page any) *routing.Route {
 	return p.Routes(p.web).Get(path, page)
 }
 
+// devRun reports whether this process runs live:dev, which needs no
+// engine: components register only once live:dev restarts the app with
+// the overlay, so loading templates now could only fail.
+func devRun() bool {
+	for _, a := range os.Args[1:] {
+		if !strings.HasPrefix(a, "-") {
+			return a == devCommand{}.Name()
+		}
+	}
+	return false
+}
+
+// idle answers pages in a live:dev process, which serves none.
+func idle(*web.Request) *web.Response {
+	return web.Text("live:dev serves no pages").WithStatus(http.StatusServiceUnavailable)
+}
+
 // Page is the handler of a live page, for route.Get and friends.
 func Page(page any) web.Handler {
 	p := current.Load()
@@ -86,6 +106,9 @@ func Page(page any) web.Handler {
 		panic("livelaravel: Page: add livelaravel.New() to Options.Packages")
 	}
 	engine, err := p.Engine()
+	if p.dev || err != nil && p.web != nil { // Register reported err
+		return idle
+	}
 	if err != nil {
 		panic(fmt.Sprintf("livelaravel: Page(%T): %v", page, err))
 	}
@@ -109,18 +132,29 @@ func (p *Package) Register(r *laravel.Registrar) error {
 	if p.cfg.Owner == nil {
 		p.cfg.Owner = owner
 	}
-	if _, err := p.Engine(); err != nil {
-		return err
+	r.Commands(devCommand{})
+	// live:dev needs no engine: components register once it restarts
+	// the app with the overlay, so loading templates now could only fail.
+	p.dev = devRun()
+	var err error
+	if !p.dev {
+		_, err = p.Engine()
 	}
 	prefix := cmpOr(p.cfg.Prefix, "/_live")
 	r.Web(func(route *routing.Router, _ *config.Config) {
 		p.web = route // the web routes, for Live
+		if p.dev || err != nil {
+			return
+		}
 		// No timeout: the socket is a long-lived stream, and the
 		// timeout's cleanup would flush the hijacked connection.
 		route.Any(strings.TrimSuffix(prefix, "/")+"/{path...}", p.handler(p.engine.Runtime())).
 			Name("live.runtime").Timeout(0)
 	})
-	return nil
+	if err != nil && strings.Contains(err.Error(), "no component") {
+		err = fmt.Errorf("%w (start the app with laravel live:dev, which registers components)", err)
+	}
+	return err
 }
 
 // Engine is the package's live engine, for mounting pages outside the
@@ -172,7 +206,13 @@ func (p *Package) Routes(router *routing.Router) *Routes {
 // "counter", OrderEdit "order-edit"); Name on the returned route
 // replaces it.
 func (r *Routes) Get(path string, page any) *routing.Route {
+	if r.pkg.dev {
+		return r.router.Get(path, idle).Name(routeName(page))
+	}
 	engine, err := r.pkg.Engine()
+	if err != nil && r.pkg.web != nil { // Register reported err
+		return r.router.Get(path, idle).Name(routeName(page))
+	}
 	if err != nil {
 		panic(fmt.Sprintf("livelaravel: GET %s: %v", path, err))
 	}
@@ -200,4 +240,18 @@ func cmpOr(a, b string) string {
 		return a
 	}
 	return b
+}
+
+// devCommand is laravel live:dev: laravel dev with every component
+// registered through the live build overlay, kept current on save.
+type devCommand struct{}
+
+func (devCommand) Name() string { return "live:dev" }
+
+func (devCommand) Description() string {
+	return "Run laravel dev with live components registered"
+}
+
+func (devCommand) Run(ctx context.Context, c *console.Console) error {
+	return devtool.Run("dev", nil)
 }
