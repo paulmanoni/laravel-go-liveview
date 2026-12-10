@@ -1,12 +1,7 @@
-{{define "counter"}}
 <main>
-  <h1>Count: <span id="count">{{.Count}}</span></h1>
-  <button lv-click="Add" lv-value-n="1">+1</button>
-  <button lv-click="Add" lv-value-n="-1">-1</button>
-  <form lv-submit="Set">
-    <input name="value" type="number" value="{{.Count}}">
-    <button>Set</button>
-  </form>
-  {{if .Err}}<p role="alert">{{.Err}}</p>{{end}}
+  <x-card title="Tallies">
+    <x-tally label="Apples" @changed="Changed" />
+    <x-tally label="Pears" @changed="Changed" />
+  </x-card>
+  <p>Total: <span id="total">{{.Total}}</span> <button @click="Reset">Reset total</button></p>
 </main>
-{{end}}
