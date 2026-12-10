@@ -236,6 +236,10 @@ page. It renders in the browser; the server sends its props.
 - Don't change the DOM inside a live page from other JavaScript, except
   under an element marked `lv-ignore`; if a patch no longer fits the DOM,
   the client asks for the whole page again.
+- **Reconnects.** When the socket drops, the client joins again with
+  backoff; the server keeps the session for `Config.SessionTTL` and sends
+  the page as it now is. Events made while offline are sent after it
+  rejoins. If the session is gone (a restart), the page reloads.
 - `Config.Owner` ties a page's socket to whoever rendered it (the Laravel
   package sets it to the session and user).
 - Status: early. Sessions are held in memory on one node.
