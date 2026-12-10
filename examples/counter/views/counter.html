@@ -1,12 +1,12 @@
-{{define "counter"}}
-<main>
-  <h1>Count: <span id="count">{{.Count}}</span></h1>
-  <button lv-click="Add" lv-value-n="1">+1</button>
-  <button lv-click="Add" lv-value-n="-1">-1</button>
-  <form lv-submit="Set">
-    <input name="value" type="number" value="{{.Count}}">
-    <button>Set</button>
-  </form>
-  {{if .Err}}<p role="alert">{{.Err}}</p>{{end}}
-</main>
-{{end}}
+<x-card title="Counter">
+  <p>Count: <span id="count">{{.Count}}</span></p>
+  <x-button variant="primary" lv-click="Add" lv-value-n="1">+1</x-button>
+  <x-button lv-click="Add" lv-value-n="-1">-1</x-button>
+
+  <x-slot:footer>
+    <form lv-submit="Set">
+      <input name="value" type="number" value="{{.Count}}">
+      <x-button type="submit">Set</x-button>
+    </form>
+  </x-slot:footer>
+</x-card>

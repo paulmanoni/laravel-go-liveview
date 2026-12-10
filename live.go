@@ -129,12 +129,7 @@ func New(cfg Config) (*Engine, error) {
 }
 
 func (e *Engine) parse() (*template.Template, error) {
-	t := template.New("").Funcs(builtinFuncs).Funcs(e.cfg.Funcs)
-	t, err := t.ParseFS(e.cfg.Templates, "*.html")
-	if err != nil {
-		return nil, fmt.Errorf("live: parse templates: %w", err)
-	}
-	return t, nil
+	return loadTemplates(e.cfg.Templates, e.cfg.Funcs)
 }
 
 var builtinFuncs = template.FuncMap{
