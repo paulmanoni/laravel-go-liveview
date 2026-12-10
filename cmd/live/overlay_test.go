@@ -57,8 +57,8 @@ func TestOverlay(t *testing.T) {
 	liveRoot, _ := filepath.Abs("../..")
 	sum, _ := os.ReadFile(filepath.Join(liveRoot, "go.sum"))
 	write(t, root, map[string]string{
-		"go.mod": "module example.com/app\n\ngo 1.26\n\nrequire github.com/paulmanoni/laravel-go-liveview v0.0.0\n\nreplace github.com/paulmanoni/laravel-go-liveview => " + liveRoot + "\n",
-		"go.sum": string(sum),
+		"go.mod":  "module example.com/app\n\ngo 1.26\n\nrequire github.com/paulmanoni/laravel-go-liveview v0.0.0\n\nreplace github.com/paulmanoni/laravel-go-liveview => " + liveRoot + "\n",
+		"go.sum":  string(sum),
 		"main.go": app,
 		"inner/inner.go": `package inner
 
