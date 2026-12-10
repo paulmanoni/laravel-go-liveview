@@ -28,6 +28,7 @@ type lsp struct {
 	docs map[string]string // uri -> text
 
 	comps map[string]*compInfo
+	types map[string]*typeInfo
 	stamp string
 }
 
@@ -125,10 +126,13 @@ func (s *lsp) handle(method string, params json.RawMessage) (any, error) {
 		s.root = moduleOf(uriPath(p.RootURI))
 		return map[string]any{
 			"capabilities": map[string]any{
-				"textDocumentSync":   1, // full
-				"completionProvider": map[string]any{"triggerCharacters": []string{"<", "-", " ", ":"}},
-				"hoverProvider":      true,
-				"definitionProvider": true,
+				"textDocumentSync":      1, // full
+				"completionProvider":    map[string]any{"triggerCharacters": []string{"<", "-", " ", ":", "@", "\"", ".", "("}},
+				"hoverProvider":         true,
+				"definitionProvider":    true,
+				"codeActionProvider":    true,
+				"inlayHintProvider":     true,
+				"signatureHelpProvider": map[string]any{"triggerCharacters": []string{"(", ","}},
 			},
 			"serverInfo": map[string]any{"name": "live"},
 		}, nil
@@ -174,6 +178,16 @@ func (s *lsp) handle(method string, params json.RawMessage) (any, error) {
 		var p docPos
 		json.Unmarshal(params, &p)
 		return s.hover(p), nil
+	case "textDocument/inlayHint":
+		var p struct {
+			TextDocument struct{ URI string } `json:"textDocument"`
+		}
+		json.Unmarshal(params, &p)
+		return s.inlayHints(p.TextDocument.URI), nil
+	case "textDocument/signatureHelp":
+		var p docPos
+		json.Unmarshal(params, &p)
+		return s.signatureHelp(p), nil
 	case "textDocument/definition":
 		var p docPos
 		json.Unmarshal(params, &p)
@@ -191,7 +205,7 @@ func (s *lsp) components() map[string]*compInfo {
 		s.root = moduleOf(".")
 	}
 	if st := stamp(s.root, ".go"); st != s.stamp || s.comps == nil {
-		s.stamp, s.comps = st, index(s.root)
+		s.stamp, s.comps, s.types = st, index(s.root), typesIndex(s.root)
 	}
 	return s.comps
 }
@@ -210,7 +224,7 @@ func (s *lsp) refreshAll() {
 func (s *lsp) publish(uri, text string) {
 	diags := []map[string]any{}
 	if text != "" {
-		for _, d := range s.diagnose(text) {
+		for _, d := range append(s.diagnose(text), s.diagnoseEvents(uri, text)...) {
 			diags = append(diags, map[string]any{
 				"range": rng{offsetPos(text, d.at), offsetPos(text, d.to)}, "severity": 1,
 				"source": "live", "message": d.msg,
@@ -280,6 +294,10 @@ func (s *lsp) completion(p docPos) any {
 			})
 		}
 		return items
+	}
+
+	if ev, ok := s.eventCompletion(p.TextDocument.URI, text, off, p.Position); ok {
+		return ev
 	}
 
 	// A prop inside an <x-…> tag, outside any attribute value.
@@ -373,6 +391,17 @@ func (s *lsp) at(p docPos) (*compInfo, *propInfo, int, int) {
 }
 
 func (s *lsp) hover(p docPos) any {
+	if m, at, to := s.handlerAt(p); m != nil {
+		text := s.docs[p.TextDocument.URI]
+		v := "```go\n" + m.Signature + "\n```"
+		if m.Doc != "" {
+			v += "\n\n" + m.Doc
+		}
+		return map[string]any{
+			"contents": map[string]any{"kind": "markdown", "value": v},
+			"range":    rng{offsetPos(text, at), offsetPos(text, to)},
+		}
+	}
 	c, pr, at, to := s.at(p)
 	if c == nil {
 		return nil
@@ -413,6 +442,10 @@ func (s *lsp) hover(p docPos) any {
 }
 
 func (s *lsp) definition(p docPos) any {
+	if m, _, _ := s.handlerAt(p); m != nil {
+		pos := position{m.Line - 1, m.Col - 1}
+		return map[string]any{"uri": pathURI(m.File), "range": rng{pos, pos}}
+	}
 	c, pr, _, _ := s.at(p)
 	if c == nil {
 		return nil

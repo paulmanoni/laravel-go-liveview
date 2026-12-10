@@ -66,24 +66,7 @@ type Data struct {
 }
 `), 0o644)
 
-	inR, inW := io.Pipe()
-	outR, outW := io.Pipe()
-	go ServeLSP(inR, outW)
-	msgs := make(chan []byte, 100)
-	go func() {
-		defer close(msgs)
-		br := bufio.NewReader(outR)
-		for {
-			b, err := readMessage(br)
-			if err != nil {
-				return
-			}
-			msgs <- b
-		}
-	}()
-	c := &client{t: t, in: inW, out: msgs}
-	c.call("initialize", map[string]any{"rootUri": pathURI(root)}, nil)
-	c.notify("initialized", map[string]any{})
+	c := start(t, root)
 
 	uri := pathURI(filepath.Join(dir, "counter.html"))
 	text := "Hello\n<x-data size=\"3\" />\n<x-dta />\n<x-data title=\"a\" s"
@@ -119,4 +102,93 @@ type Data struct {
 	}
 	c.call("shutdown", nil, nil)
 	c.notify("exit", nil)
+}
+
+func start(t *testing.T, root string) *client {
+	inR, inW := io.Pipe()
+	outR, outW := io.Pipe()
+	go ServeLSP(inR, outW)
+	msgs := make(chan []byte, 100)
+	go func() {
+		defer close(msgs)
+		br := bufio.NewReader(outR)
+		for {
+			b, err := readMessage(br)
+			if err != nil {
+				return
+			}
+			msgs <- b
+		}
+	}()
+	c := &client{t: t, in: inW, out: msgs}
+	c.call("initialize", map[string]any{"rootUri": pathURI(root)}, nil)
+	c.notify("initialized", map[string]any{})
+	return c
+}
+
+func TestLSPHandlers(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "resources", "views", "live")
+	os.MkdirAll(dir, 0o755)
+	os.WriteFile(filepath.Join(root, "go.mod"), []byte("module app\n"), 0o644)
+	os.WriteFile(filepath.Join(dir, "counter.go"), []byte(`package live
+
+import "context"
+
+type Counter struct{ N int }
+
+// Add adds n.
+func (c *Counter) Add(ctx context.Context, n int) error { c.N += n; return nil }
+
+func (c *Counter) Reset(ctx context.Context) error { c.N = 0; return nil }
+
+func (c *Counter) Bad() {}
+`), 0o644)
+	c := start(t, root)
+	uri := pathURI(filepath.Join(dir, "counter.html"))
+	text := "<button @click=\"Add(1)\" @dblclick=\"Bad\" @keyup=\"Rset; js.hide('#m')\">+</button>\n<b @cl></b>\n<i @click=\"R\"></i>"
+	var notes []map[string]any
+	c.notify("textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": uri, "languageId": "html", "version": 1, "text": text}})
+	at := func(line, col int) map[string]any {
+		return map[string]any{"textDocument": map[string]any{"uri": uri}, "position": position{line, col}}
+	}
+
+	// @cl completes to events.
+	res := c.call("textDocument/completion", at(1, 6), &notes)
+	if !strings.Contains(string(res), `"label":"@click"`) {
+		t.Fatalf("events: %s", res)
+	}
+	diags := fmt.Sprint(notes)
+	if !strings.Contains(diags, "Counter.Bad needs ctx context.Context first") || !strings.Contains(diags, "Counter has no handler Rset (did you mean Reset?)") || strings.Contains(diags, "handler Add") || strings.Contains(diags, "handler js") {
+		t.Fatalf("diagnostics: %s", diags)
+	}
+
+	// Inside the value: the handlers, Add with an argument snippet.
+	res = c.call("textDocument/completion", at(2, 12), nil)
+	if !strings.Contains(string(res), `"newText":"Add($1)"`) || !strings.Contains(string(res), `"newText":"Reset"`) || !strings.Contains(string(res), `"description":"needs ctx context.Context first"`) {
+		t.Fatalf("handlers: %s", res)
+	}
+
+	// Hover and definition on Add.
+	res = c.call("textDocument/hover", at(0, 17), nil)
+	if !strings.Contains(string(res), "Add(ctx context.Context, n int) error") || !strings.Contains(string(res), "Add adds n.") {
+		t.Fatalf("hover: %s", res)
+	}
+	res = c.call("textDocument/definition", at(0, 17), nil)
+	if !strings.Contains(string(res), "counter.go") || !strings.Contains(string(res), `"line":7`) {
+		t.Fatalf("definition: %s", res)
+	}
+
+	// Inlay hints show the ctx passed for you: Add(ctx, 1), Rset is unknown.
+	res = c.call("textDocument/inlayHint", map[string]any{"textDocument": map[string]any{"uri": uri}, "range": rng{position{0, 0}, position{3, 0}}}, nil)
+	if !strings.Contains(string(res), `"label":"ctx, ","position":{"line":0,"character":20}`) || strings.Count(string(res), `"label"`) != 1 {
+		t.Fatalf("inlay hints: %s", res)
+	}
+
+	// Signature help inside Add( marks ctx and points at n.
+	res = c.call("textDocument/signatureHelp", at(0, 20), nil)
+	if !strings.Contains(string(res), `"label":"Add(ctx, n int)"`) || !strings.Contains(string(res), `"activeParameter":1`) {
+		t.Fatalf("signature help: %s", res)
+	}
+
 }
