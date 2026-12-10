@@ -644,6 +644,10 @@ func (c *compiler) call(file string, tag *tagToken, children string, childOffset
 		if !validAttrName(key) {
 			return "", fmt.Errorf("%s:%d: <%s %s>: not an attribute a component passes on (inline script); use @%s", c.file, ln, tag.name, a.name, strings.TrimPrefix(strings.ToLower(key), "on"))
 		}
+		if cf.rootTag == "" && strings.HasPrefix(key, "lv-") && !strings.HasPrefix(key, "lv-scope") {
+			event, _, _ := strings.Cut(strings.TrimPrefix(key, "lv-"), "-")
+			return "", fmt.Errorf("%s:%d: <%s @%s>: %s's template has no single root element for the event to land on; wrap it in one element, or mark one with attrs", c.file, ln, tag.name, event, ct.typ.Name())
+		}
 		if ct.attrs < 0 && !extraAllowed(key, cf.rootTag) {
 			hint := ""
 			if cf.rootTag == "" {
