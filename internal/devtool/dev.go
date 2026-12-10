@@ -30,33 +30,18 @@ func dev(o *overlay, args []string) error {
 		c := exec.Command(laravel, append([]string{"dev"}, args...)...)
 		c.Dir = o.root
 		c.Env = withOverlay(os.Environ(), o.file())
-		c.Stdin, c.Stdout, c.Stderr = os.Stdin, os.Stdout, os.Stderr
-		if err := c.Start(); err != nil {
-			return err
-		}
-		done := make(chan error, 1)
-		go func() { done <- c.Wait() }()
-		tick := time.NewTicker(300 * time.Millisecond)
-		defer tick.Stop()
+		c.Stdout, c.Stderr = os.Stdout, os.Stderr
 		last := unwatched(o.root)
-		for {
-			select {
-			case err := <-done:
-				return err
-			case s := <-stop:
-				c.Process.Signal(s)
-				return <-done
-			case <-tick.C:
-				changed, err := o.refresh()
-				if err != nil {
-					fmt.Fprintln(os.Stderr, "live:", err)
-				}
-				if s := unwatched(o.root); changed || s != last {
-					last = s
-					nudge(o.root)
-				}
+		return supervise(c, stop, func() {
+			changed, err := o.refresh()
+			if err != nil {
+				fmt.Fprintln(os.Stderr, "live:", err)
 			}
-		}
+			if s := unwatched(o.root); changed || s != last {
+				last = s
+				nudge(o.root)
+			}
+		})
 	}
 
 	bin := filepath.Join(o.dir, "bin", "app")
@@ -187,4 +172,62 @@ func stamp(root string, exts ...string) string {
 		return nil
 	})
 	return fmt.Sprint(n, newest.UnixNano())
+}
+
+// stopWait is how long a stopped child and what it started get to exit
+// before they are killed.
+var stopWait = 10 * time.Second
+
+// supervise runs c in a process group of its own, calling tick every
+// 300ms, until c exits or a signal arrives on stop. The signal goes to the
+// group once: Ctrl+C in a terminal reaches only this process, so c never
+// sees two at once (which go.laravel.com commands take as "exit now",
+// leaving the server they started running). A second press, or c still
+// running after stopWait, kills the group. Whatever c started in its group
+// and left running is stopped too.
+func supervise(c *exec.Cmd, stop <-chan os.Signal, tick func()) error {
+	ownGroup(c)
+	if err := c.Start(); err != nil {
+		return err
+	}
+	done := make(chan error, 1)
+	go func() { done <- c.Wait() }()
+	t := time.NewTicker(300 * time.Millisecond)
+	defer t.Stop()
+	for {
+		select {
+		case err := <-done:
+			signalGroup(c, syscall.SIGTERM)
+			return err
+		case s := <-stop:
+			signalGroup(c, s)
+			first := time.Now()
+			deadline := time.After(stopWait)
+		wait:
+			for {
+				select {
+				case <-done:
+					break wait
+				case <-stop:
+					// The same Ctrl+C can arrive twice: from the terminal
+					// and passed on by the laravel command that started
+					// this one. Only a later press means "now".
+					if time.Since(first) < time.Second {
+						continue
+					}
+					killGroup(c)
+					<-done
+					break wait
+				case <-deadline:
+					killGroup(c)
+					<-done
+					break wait
+				}
+			}
+			signalGroup(c, syscall.SIGTERM) // what it left behind
+			return nil
+		case <-t.C:
+			tick()
+		}
+	}
 }
