@@ -1,0 +1,89 @@
+package live
+
+import (
+	"context"
+	_ "embed"
+	"encoding/json"
+	"html/template"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/coder/websocket"
+	"github.com/coder/websocket/wsjson"
+)
+
+//go:embed client/live.js
+var clientJS []byte
+
+// clientMsg is what the browser sends.
+type clientMsg struct {
+	T    string         `json:"t"` // "join" or "event"
+	Ref  int            `json:"ref"`
+	S    string         `json:"s,omitempty"`
+	Name string         `json:"name,omitempty"`
+	Args map[string]any `json:"args,omitempty"`
+}
+
+// serverMsg is what the server answers.
+type serverMsg struct {
+	T   string `json:"t"` // "ok", "reload" or "error"
+	Ref int    `json:"ref"`
+	Patch
+}
+
+// Runtime serves the engine's own paths under Config.Prefix: the client
+// script and the websocket. Mount it at Prefix + "/".
+func (e *Engine) Runtime() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET "+e.cfg.Prefix+"/live.js", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+		_, _ = w.Write([]byte(strings.Replace(string(clientJS), "__LIVE_PREFIX__", template.JSEscapeString(e.cfg.Prefix), 1)))
+	})
+	mux.HandleFunc("GET "+e.cfg.Prefix+"/ws", e.serveSocket)
+	return mux
+}
+
+func (e *Engine) serveSocket(w http.ResponseWriter, r *http.Request) {
+	c, err := websocket.Accept(w, r, nil)
+	if err != nil {
+		return
+	}
+	defer c.CloseNow()
+	ctx := r.Context()
+
+	var join clientMsg
+	if err := wsjson.Read(ctx, c, &join); err != nil || join.T != "join" {
+		c.Close(websocket.StatusPolicyViolation, "expected join")
+		return
+	}
+	s := e.take(join.S)
+	if s == nil {
+		_ = wsjson.Write(ctx, c, serverMsg{T: "reload", Ref: join.Ref})
+		c.Close(websocket.StatusNormalClosure, "session expired")
+		return
+	}
+	if err := wsjson.Write(ctx, c, serverMsg{T: "ok", Ref: join.Ref}); err != nil {
+		return
+	}
+	for {
+		var m clientMsg
+		if err := wsjson.Read(ctx, c, &m); err != nil {
+			return
+		}
+		if m.T != "event" {
+			continue
+		}
+		evCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		p := s.Event(evCtx, m.Name, m.Args)
+		cancel()
+		if err := wsjson.Write(ctx, c, serverMsg{T: "ok", Ref: m.Ref, Patch: p}); err != nil {
+			return
+		}
+	}
+}
+
+func jsonJS(v any) (template.JS, error) {
+	b, err := json.Marshal(v)
+	return template.JS(b), err
+}

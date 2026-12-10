@@ -1,0 +1,145 @@
+// live.js: the browser half of a live page. It joins the page's session
+// over a websocket, sends lv-* events and morphs the page with replies.
+(() => {
+  "use strict";
+  const PREFIX = "__LIVE_PREFIX__";
+  const EVENTS = ["click", "submit", "change", "input"];
+
+  function start(root) {
+    const sid = root.getAttribute("data-lv-session");
+    const proto = location.protocol === "https:" ? "wss:" : "ws:";
+    const ws = new WebSocket(proto + "//" + location.host + PREFIX + "/ws");
+    let ref = 0;
+    const queue = [];
+    let joined = false;
+
+    const send = (msg) => {
+      msg.ref = ++ref;
+      if (joined) ws.send(JSON.stringify(msg));
+      else queue.push(msg);
+    };
+
+    ws.onopen = () => ws.send(JSON.stringify({ t: "join", s: sid, ref: 0 }));
+    ws.onmessage = (ev) => {
+      const msg = JSON.parse(ev.data);
+      if (msg.t === "reload") return location.reload();
+      if (!joined) {
+        joined = true;
+        root.classList.add("lv-connected");
+        queue.splice(0).forEach((m) => ws.send(JSON.stringify(m)));
+        return;
+      }
+      apply(root, msg);
+    };
+    ws.onclose = () => root.classList.remove("lv-connected");
+
+    for (const type of EVENTS) {
+      root.addEventListener(type, (ev) => {
+        const el = ev.target.closest("[lv-" + type + "]");
+        if (!el || !root.contains(el)) return;
+        if (type === "submit" || type === "click") ev.preventDefault();
+        const args = values(el);
+        if (type === "submit") Object.assign(args, formArgs(el));
+        else if ((type === "change" || type === "input") && "value" in el) {
+          args[el.name || "value"] = el.type === "checkbox" ? el.checked : el.value;
+        }
+        send({ t: "event", name: el.getAttribute("lv-" + type), args });
+      });
+    }
+  }
+
+  function values(el) {
+    const args = {};
+    for (const a of el.attributes) {
+      if (a.name.startsWith("lv-value-")) args[a.name.slice(9)] = a.value;
+    }
+    return args;
+  }
+
+  function formArgs(form) {
+    const args = {};
+    for (const [k, v] of new FormData(form)) {
+      if (k in args) args[k] = [].concat(args[k], v);
+      else args[k] = v;
+    }
+    return args;
+  }
+
+  function apply(root, msg) {
+    if (msg.html != null && msg.html !== "") {
+      const next = document.createElement("div");
+      next.innerHTML = msg.html;
+      morphChildren(root, next);
+    }
+    if (msg.error) {
+      root.dispatchEvent(new CustomEvent("lv:error", { detail: msg.error, bubbles: true }));
+      console.error("live:", msg.error);
+    }
+    for (const cmd of msg.js || []) run(root, cmd);
+  }
+
+  function run(root, cmd) {
+    const targets = cmd.target ? root.querySelectorAll(cmd.target) : [root];
+    for (const el of targets) {
+      switch (cmd.op) {
+        case "show": el.hidden = false; break;
+        case "hide": el.hidden = true; break;
+        case "toggle": el.hidden = !el.hidden; break;
+        case "focus": el.focus(); break;
+        case "add_class": el.classList.add(cmd.arg); break;
+        case "remove_class": el.classList.remove(cmd.arg); break;
+        case "dispatch": el.dispatchEvent(new CustomEvent(cmd.arg, { bubbles: true })); break;
+        case "navigate": location.assign(cmd.arg); return;
+      }
+    }
+  }
+
+  // morphChildren makes from's children match to's, keeping nodes in
+  // place where it can so focus, selection and listeners survive.
+  function morphChildren(from, to) {
+    const keyed = new Map();
+    for (const c of from.children) if (c.id) keyed.set(c.id, c);
+    let cur = from.firstChild;
+    for (const want of Array.from(to.childNodes)) {
+      let match = null;
+      if (want.nodeType === 1 && want.id && keyed.has(want.id)) match = keyed.get(want.id);
+      else if (cur && same(cur, want)) match = cur;
+      if (match) {
+        if (match !== cur) from.insertBefore(match, cur);
+        morph(match, want);
+        cur = match.nextSibling;
+      } else {
+        from.insertBefore(want, cur);
+      }
+    }
+    while (cur) {
+      const next = cur.nextSibling;
+      from.removeChild(cur);
+      cur = next;
+    }
+  }
+
+  function same(a, b) {
+    return a.nodeType === b.nodeType && a.nodeName === b.nodeName && (a.nodeType !== 1 || !b.id || a.id === b.id);
+  }
+
+  function morph(from, to) {
+    if (from.nodeType !== 1) {
+      if (from.nodeValue !== to.nodeValue) from.nodeValue = to.nodeValue;
+      return;
+    }
+    if (from.hasAttribute("lv-ignore")) return;
+    for (const a of Array.from(from.attributes)) if (!to.hasAttribute(a.name)) from.removeAttribute(a.name);
+    for (const a of to.attributes) if (from.getAttribute(a.name) !== a.value) from.setAttribute(a.name, a.value);
+    const focused = from === document.activeElement;
+    if ((from.tagName === "INPUT" || from.tagName === "TEXTAREA" || from.tagName === "SELECT") && !focused) {
+      if (from.type === "checkbox" || from.type === "radio") from.checked = to.hasAttribute("checked");
+      else from.value = to.getAttribute("value") ?? to.value ?? "";
+    }
+    morphChildren(from, to);
+  }
+
+  const boot = () => document.querySelectorAll("[data-lv-root]").forEach(start);
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", boot);
+  else boot();
+})();

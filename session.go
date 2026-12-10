@@ -1,0 +1,248 @@
+package live
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"reflect"
+	"strconv"
+	"strings"
+	"sync"
+	"unicode"
+)
+
+// Session is one visitor's live page: its state, its event handlers and
+// the HTML the browser holds.
+type Session struct {
+	e    *Engine
+	id   string
+	page any
+
+	mu   sync.Mutex
+	last string // HTML the browser holds
+	js   []Command
+}
+
+// Command is a client-side command a handler pushes with Push.
+type Command struct {
+	Op     string `json:"op"`
+	Target string `json:"target,omitempty"`
+	Arg    any    `json:"arg,omitempty"`
+}
+
+// Patch is the answer to an event.
+type Patch struct {
+	// HTML is the page's new markup; empty when nothing changed.
+	HTML string `json:"html,omitempty"`
+	// JS are commands pushed while handling the event.
+	JS []Command `json:"js,omitempty"`
+	// Error is the visitor-safe text of a failed event.
+	Error string `json:"error,omitempty"`
+}
+
+type sessionKey struct{}
+
+func newSession(e *Engine, page any) (*Session, error) {
+	if reflect.TypeOf(page).Kind() != reflect.Pointer {
+		return nil, fmt.Errorf("page %T must be a pointer", page)
+	}
+	return &Session{e: e, id: newID(), page: page}, nil
+}
+
+// ID is the session's id, written into the page's root element.
+func (s *Session) ID() string { return s.id }
+
+// Page is the session's page instance.
+func (s *Session) Page() any { return s.page }
+
+func (s *Session) renderRoot() (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	html, err := s.e.render(s.page)
+	if err != nil {
+		return "", err
+	}
+	s.last = html
+	return s.wrap(html), nil
+}
+
+func (s *Session) wrap(html string) string {
+	return `<div data-lv-root data-lv-session="` + s.id + `">` + html + `</div>`
+}
+
+// Push queues a client command from inside an event handler.
+func Push(ctx context.Context, cmd Command) {
+	if s, ok := ctx.Value(sessionKey{}).(*Session); ok {
+		s.js = append(s.js, cmd)
+	}
+}
+
+// Event runs the page's handler name with args, renders the page again
+// and returns what changed. Calls run one at a time.
+func (s *Session) Event(ctx context.Context, name string, args map[string]any) Patch {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.js = nil
+	ctx = context.WithValue(ctx, sessionKey{}, s)
+	if err := s.call(ctx, name, args); err != nil {
+		return Patch{Error: s.e.errorText(err), JS: s.js}
+	}
+	html, err := s.e.render(s.page)
+	if err != nil {
+		return Patch{Error: s.e.errorText(err), JS: s.js}
+	}
+	p := Patch{JS: s.js}
+	if html != s.last {
+		s.last = html
+		p.HTML = html
+	}
+	return p
+}
+
+var (
+	ctxType = reflect.TypeOf((*context.Context)(nil)).Elem()
+	errType = reflect.TypeOf((*error)(nil)).Elem()
+)
+
+// call runs a handler. A handler is an exported method taking a
+// context.Context and at most one more argument, and returning nothing
+// or an error. A struct argument binds args by field name (or `live`
+// tag); any other argument takes the only value in args.
+func (s *Session) call(ctx context.Context, name string, args map[string]any) (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("live: %s panicked: %v", name, r)
+		}
+	}()
+	if name == "" || !unicode.IsUpper(rune(name[0])) || reservedMethods[name] {
+		return &NoHandlerError{Name: name, Page: fmt.Sprintf("%T", s.page)}
+	}
+	m := reflect.ValueOf(s.page).MethodByName(name)
+	if !m.IsValid() {
+		return &NoHandlerError{Name: name, Page: fmt.Sprintf("%T", s.page)}
+	}
+	mt := m.Type()
+	if mt.NumIn() < 1 || mt.NumIn() > 2 || mt.In(0) != ctxType ||
+		mt.NumOut() > 1 || (mt.NumOut() == 1 && mt.Out(0) != errType) {
+		return &NoHandlerError{Name: name, Page: fmt.Sprintf("%T", s.page)}
+	}
+	in := []reflect.Value{reflect.ValueOf(ctx)}
+	if mt.NumIn() == 2 {
+		v, err := bindArg(mt.In(1), args)
+		if err != nil {
+			return &PublicError{Msg: fmt.Sprintf("live: %s: %v", name, err)}
+		}
+		in = append(in, v)
+	}
+	out := m.Call(in)
+	if len(out) == 1 && !out[0].IsNil() {
+		return out[0].Interface().(error)
+	}
+	return nil
+}
+
+var reservedMethods = map[string]bool{"Mount": true, "Template": true, "Title": true}
+
+// NoHandlerError is an event naming no handler of the page.
+type NoHandlerError struct{ Name, Page string }
+
+func (e *NoHandlerError) Error() string {
+	return fmt.Sprintf("live: %s has no event handler %q (an exported method taking a context.Context)", e.Page, e.Name)
+}
+
+func bindArg(t reflect.Type, args map[string]any) (reflect.Value, error) {
+	base := t
+	if base.Kind() == reflect.Pointer {
+		base = base.Elem()
+	}
+	if base.Kind() == reflect.Struct {
+		v := reflect.New(base).Elem()
+		for i := 0; i < base.NumField(); i++ {
+			f := base.Field(i)
+			if !f.IsExported() {
+				continue
+			}
+			key := f.Tag.Get("live")
+			if key == "" {
+				key = f.Name
+			}
+			raw, ok := lookup(args, key)
+			if !ok {
+				continue
+			}
+			fv, err := convert(f.Type, raw)
+			if err != nil {
+				return reflect.Value{}, fmt.Errorf("field %s: %w", key, err)
+			}
+			v.Field(i).Set(fv)
+		}
+		if t.Kind() == reflect.Pointer {
+			return v.Addr(), nil
+		}
+		return v, nil
+	}
+	if len(args) > 1 {
+		return reflect.Value{}, errors.New("several values for one argument")
+	}
+	for _, raw := range args {
+		return convert(t, raw)
+	}
+	return reflect.Zero(t), nil
+}
+
+func lookup(args map[string]any, key string) (any, bool) {
+	if v, ok := args[key]; ok {
+		return v, true
+	}
+	for k, v := range args {
+		if strings.EqualFold(strings.ReplaceAll(k, "-", ""), key) {
+			return v, true
+		}
+	}
+	return nil, false
+}
+
+// convert turns a JSON value (attributes and form fields arrive as
+// strings) into a value of type t.
+func convert(t reflect.Type, raw any) (reflect.Value, error) {
+	if str, ok := raw.(string); ok {
+		switch t.Kind() {
+		case reflect.String:
+			return reflect.ValueOf(str).Convert(t), nil
+		case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+			n, err := strconv.ParseInt(strings.TrimSpace(str), 10, t.Bits())
+			if err != nil {
+				return reflect.Value{}, fmt.Errorf("%q is not a whole number", str)
+			}
+			return reflect.ValueOf(n).Convert(t), nil
+		case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+			n, err := strconv.ParseUint(strings.TrimSpace(str), 10, t.Bits())
+			if err != nil {
+				return reflect.Value{}, fmt.Errorf("%q is not a positive whole number", str)
+			}
+			return reflect.ValueOf(n).Convert(t), nil
+		case reflect.Float32, reflect.Float64:
+			n, err := strconv.ParseFloat(strings.TrimSpace(str), t.Bits())
+			if err != nil {
+				return reflect.Value{}, fmt.Errorf("%q is not a number", str)
+			}
+			return reflect.ValueOf(n).Convert(t), nil
+		case reflect.Bool:
+			switch strings.ToLower(str) {
+			case "", "false", "off", "0":
+				return reflect.ValueOf(false).Convert(t), nil
+			}
+			return reflect.ValueOf(true).Convert(t), nil
+		}
+	}
+	b, err := json.Marshal(raw)
+	if err != nil {
+		return reflect.Value{}, err
+	}
+	v := reflect.New(t)
+	if err := json.Unmarshal(b, v.Interface()); err != nil {
+		return reflect.Value{}, err
+	}
+	return v.Elem(), nil
+}
