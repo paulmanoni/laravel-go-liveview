@@ -21,6 +21,15 @@ type typeInfo struct {
 	Line, Col int
 	Methods   map[string]*methodInfo
 	Template  string // what its Template() method returns, if a literal
+	Fields    map[string]*fieldInfo
+	Embeds    []string // embedded types, as written
+}
+
+type fieldInfo struct {
+	Name, Type string
+	File       string
+	Line, Col  int
+	Doc        string
 }
 
 type methodInfo struct {
@@ -43,7 +52,7 @@ func typesIndex(root string) map[string]*typeInfo {
 	get := func(name string) *typeInfo {
 		t := out[name]
 		if t == nil {
-			t = &typeInfo{Name: name, Methods: map[string]*methodInfo{}}
+			t = &typeInfo{Name: name, Methods: map[string]*methodInfo{}, Fields: map[string]*fieldInfo{}}
 			out[name] = t
 		}
 		return t
@@ -89,12 +98,31 @@ func typesIndex(root string) map[string]*typeInfo {
 				}
 				for _, spec := range d.Specs {
 					ts := spec.(*ast.TypeSpec)
-					if _, ok := ts.Type.(*ast.StructType); !ok {
+					st, ok := ts.Type.(*ast.StructType)
+					if !ok {
 						continue
 					}
 					t := get(ts.Name.Name)
 					pos := fset.Position(ts.Name.Pos())
 					t.File, t.Line, t.Col = p, pos.Line, pos.Column
+					for _, fl := range st.Fields.List {
+						typ := types.ExprString(fl.Type)
+						if len(fl.Names) == 0 {
+							t.Embeds = append(t.Embeds, typ)
+							continue
+						}
+						doc := strings.TrimSpace(fl.Doc.Text())
+						if doc == "" {
+							doc = strings.TrimSpace(fl.Comment.Text())
+						}
+						for _, n := range fl.Names {
+							if !n.IsExported() {
+								continue
+							}
+							fp := fset.Position(n.Pos())
+							t.Fields[n.Name] = &fieldInfo{Name: n.Name, Type: typ, File: p, Line: fp.Line, Col: fp.Column, Doc: doc}
+						}
+					}
 				}
 			case *ast.FuncDecl:
 				if d.Recv == nil || len(d.Recv.List) != 1 || !d.Name.IsExported() {

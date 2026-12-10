@@ -224,7 +224,8 @@ func (s *lsp) refreshAll() {
 func (s *lsp) publish(uri, text string) {
 	diags := []map[string]any{}
 	if text != "" {
-		for _, d := range append(s.diagnose(text), s.diagnoseEvents(uri, text)...) {
+		ds := append(s.diagnose(text), s.diagnoseEvents(uri, text)...)
+		for _, d := range append(ds, s.diagnoseFields(uri, text)...) {
 			diags = append(diags, map[string]any{
 				"range": rng{offsetPos(text, d.at), offsetPos(text, d.to)}, "severity": 1,
 				"source": "live", "message": d.msg,
@@ -278,6 +279,13 @@ func (s *lsp) completion(p docPos) any {
 	off := posOffset(text, p.Position)
 	comps := s.components()
 	items := []map[string]any{}
+
+	if fs, ok := s.fieldCompletion(p.TextDocument.URI, text, off); ok {
+		if fs == nil {
+			fs = items
+		}
+		return fs
+	}
 
 	// A tag name being typed: after '<', or inside <x-….
 	i := off
@@ -391,6 +399,23 @@ func (s *lsp) at(p docPos) (*compInfo, *propInfo, int, int) {
 }
 
 func (s *lsp) hover(p docPos) any {
+	if f, m, at, to := s.fieldAt(p.TextDocument.URI, posOffset(s.docs[p.TextDocument.URI], p.Position)); f != nil || m != nil {
+		text := s.docs[p.TextDocument.URI]
+		v, doc := "", ""
+		if f != nil {
+			v, doc = f.Name+" "+f.Type, f.Doc
+		} else {
+			v, doc = m.Signature, m.Doc
+		}
+		v = "```go\n" + v + "\n```"
+		if doc != "" {
+			v += "\n\n" + doc
+		}
+		return map[string]any{
+			"contents": map[string]any{"kind": "markdown", "value": v},
+			"range":    rng{offsetPos(text, at), offsetPos(text, to)},
+		}
+	}
 	if m, at, to := s.handlerAt(p); m != nil {
 		text := s.docs[p.TextDocument.URI]
 		v := "```go\n" + m.Signature + "\n```"
@@ -442,6 +467,16 @@ func (s *lsp) hover(p docPos) any {
 }
 
 func (s *lsp) definition(p docPos) any {
+	if f, m, _, _ := s.fieldAt(p.TextDocument.URI, posOffset(s.docs[p.TextDocument.URI], p.Position)); f != nil || m != nil {
+		file, line, col := "", 0, 0
+		if f != nil {
+			file, line, col = f.File, f.Line, f.Col
+		} else {
+			file, line, col = m.File, m.Line, m.Col
+		}
+		pos := position{line - 1, col - 1}
+		return map[string]any{"uri": pathURI(file), "range": rng{pos, pos}}
+	}
 	if m, _, _ := s.handlerAt(p); m != nil {
 		pos := position{m.Line - 1, m.Col - 1}
 		return map[string]any{"uri": pathURI(m.File), "range": rng{pos, pos}}

@@ -82,11 +82,12 @@ laravel live:dev
 ## Editor support (VS Code)
 
 Completion of `<x-…>` tags and their props, `@click` and the other
-events, and the handler names in `@click="…"`; hover with the Go field or
+events, the handler names in `@click="…"`, and the fields in `{{.Clicks}}`
+(inside `{{range}}`, the element's); hover with the Go field or
 method and its doc; go-to-definition from a tag, prop or handler to its
 Go code; a ghost `ctx` in `Add(ctx, 1)` for the context passed for you;
-and the load-time errors (unknown component or handler, missing required
-prop, a handler without `ctx`) as you type.
+and the load-time errors (unknown component, handler or field, missing
+required prop, a handler without `ctx`) as you type.
 
 ```shell
 go install github.com/paulmanoni/laravel-go-liveview/cmd/live@latest
