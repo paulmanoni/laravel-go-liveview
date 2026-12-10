@@ -130,7 +130,6 @@ func (s *lsp) handle(method string, params json.RawMessage) (any, error) {
 				"completionProvider":    map[string]any{"triggerCharacters": []string{"<", "-", " ", ":", "@", "\"", ".", "("}},
 				"hoverProvider":         true,
 				"definitionProvider":    true,
-				"codeActionProvider":    true,
 				"inlayHintProvider":     true,
 				"signatureHelpProvider": map[string]any{"triggerCharacters": []string{"(", ","}},
 			},

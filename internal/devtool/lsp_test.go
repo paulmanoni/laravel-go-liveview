@@ -121,7 +121,14 @@ func start(t *testing.T, root string) *client {
 		}
 	}()
 	c := &client{t: t, in: inW, out: msgs}
-	c.call("initialize", map[string]any{"rootUri": pathURI(root)}, nil)
+	init := c.call("initialize", map[string]any{"rootUri": pathURI(root)}, nil)
+	// Every capability advertised is one the server answers: an editor
+	// asks for an advertised one on every keystroke.
+	for _, p := range []string{"codeActionProvider"} {
+		if strings.Contains(string(init), p) {
+			t.Fatalf("advertises %s, which it does not handle: %s", p, init)
+		}
+	}
 	c.notify("initialized", map[string]any{})
 	return c
 }
