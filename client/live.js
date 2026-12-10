@@ -5,6 +5,17 @@
   const PREFIX = "__LIVE_PREFIX__";
   const EVENTS = ["click", "submit", "change", "input"];
 
+  // Islands: client components mounted where a template calls island.
+  // Live.island(name, mount) registers one; mount(el, props, live)
+  // returns {update(props), destroy()} (or nothing).
+  const registry = new Map();
+  const roots = [];
+  const Live = (window.Live = window.Live || {});
+  Live.island = (name, mount) => {
+    registry.set(name, mount);
+    roots.forEach((r) => mountIslands(r));
+  };
+
   function start(root) {
     const sid = root.getAttribute("data-lv-session");
     const proto = location.protocol === "https:" ? "wss:" : "ws:";
@@ -18,6 +29,10 @@
       if (joined) ws.send(JSON.stringify(msg));
       else queue.push(msg);
     };
+    root.lvSend = send;
+    root.lvIslands = new Map();
+    roots.push(root);
+    mountIslands(root);
 
     ws.onopen = () => ws.send(JSON.stringify({ t: "join", s: sid, ref: 0 }));
     ws.onmessage = (ev) => {
@@ -30,6 +45,7 @@
         return;
       }
       if (!apply(root, msg)) send({ t: "resync" });
+      mountIslands(root);
     };
     ws.onclose = () => root.classList.remove("lv-connected");
 
@@ -89,6 +105,55 @@
     return ok;
   }
 
+  function parse(el, attr) {
+    try {
+      return JSON.parse(el.getAttribute(attr) || "{}");
+    } catch (e) {
+      return {};
+    }
+  }
+
+  // islandProps is an island's props, with each event prop a function
+  // that sends its event.
+  function islandProps(root, el) {
+    const props = parse(el, "data-lv-props");
+    for (const [prop, name] of Object.entries(parse(el, "data-lv-events"))) {
+      props[prop] = (args) => {
+        if (args === undefined) args = {};
+        else if (typeof args !== "object" || args === null || Array.isArray(args)) args = { value: args };
+        root.lvSend({ t: "event", name, args });
+      };
+    }
+    return props;
+  }
+
+  function mountIslands(root) {
+    for (const [el, inst] of root.lvIslands) {
+      if (!root.contains(el)) {
+        if (inst && inst.destroy) inst.destroy();
+        root.lvIslands.delete(el);
+      }
+    }
+    for (const el of root.querySelectorAll("[data-lv-island]")) {
+      if (root.lvIslands.has(el)) continue;
+      const mount = registry.get(el.getAttribute("data-lv-island"));
+      if (!mount) continue;
+      const live = {
+        set(prop, value) {
+          const field = parse(el, "data-lv-bind")[prop];
+          if (!field) throw new Error("live: island prop " + prop + " is not bound; use bind in the template");
+          root.lvSend({ t: "event", name: "$set", args: { field, value } });
+        },
+        push(name, args) {
+          root.lvSend({ t: "event", name, args: args || {} });
+        },
+      };
+      let inst = mount(el, islandProps(root, el), live);
+      if (typeof inst === "function") inst = { destroy: inst };
+      root.lvIslands.set(el, inst || {});
+    }
+  }
+
   function at(root, path) {
     let n = root;
     for (const i of path) {
@@ -111,6 +176,10 @@
       case "a": {
         for (const [k, v] of Object.entries(op[2] || {})) {
           n.setAttribute(k, v);
+          if (k === "data-lv-props" && root.lvIslands.has(n)) {
+            const inst = root.lvIslands.get(n);
+            if (inst && inst.update) inst.update(islandProps(root, n));
+          }
           if (n !== document.activeElement) {
             if (k === "value" && "value" in n) n.value = v;
             if (k === "checked") n.checked = true;

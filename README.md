@@ -65,6 +65,30 @@ A struct `T` binds values by field name (or `live:"key"` tag); any other
 client command (`show`, `hide`, `toggle`, `focus`, `add_class`,
 `remove_class`, `dispatch`, `navigate`) after the patch.
 
+## Islands
+
+Mount a Vue (or any) client component inside a live page:
+
+```html
+{{island "Week" "days" .Days "picked" (bind "Picked" .Picked) "onBook" (event "Book")}}
+```
+
+```js
+import { createApp, h, reactive } from "vue";
+import { vueIsland } from "/_live/vue.js";
+Live.island("Week", vueIsland({ createApp, h, reactive }, Week));
+```
+
+Props update in place when the server renders them differently. An
+`event` prop is a function that sends that event. A `bind` prop works
+with `v-model` and writes the field back, but only a field tagged
+`live:"client"`: what the browser may write is declared on the struct.
+`go run ./examples/islands` shows all three.
+
+Any framework works through `Live.island(name, (el, props, live) => ...)`:
+return `{update(props), destroy()}`, and call `live.set(prop, value)` or
+`live.push(event, args)`.
+
 ## Reference
 
 - `Mount(ctx, *http.Request) error` loads state before the first render.

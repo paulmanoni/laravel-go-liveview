@@ -87,7 +87,14 @@ func (s *Session) Event(ctx context.Context, name string, args map[string]any) P
 	defer s.mu.Unlock()
 	s.js = nil
 	ctx = context.WithValue(ctx, sessionKey{}, s)
-	if err := s.call(ctx, name, args); err != nil {
+	var err error
+	if name == SetEvent {
+		field, _ := args["field"].(string)
+		err = setField(s.page, field, args["value"])
+	} else {
+		err = s.call(ctx, name, args)
+	}
+	if err != nil {
 		return Patch{Error: s.e.errorText(err), JS: s.js}
 	}
 	html, err := s.e.render(s.page)
@@ -155,6 +162,10 @@ func (s *Session) call(ctx context.Context, name string, args map[string]any) (e
 	}
 	return nil
 }
+
+// SetEvent is the event an island sends to write a bound prop's field:
+// args "field" and "value".
+const SetEvent = "$set"
 
 var reservedMethods = map[string]bool{"Mount": true, "Template": true, "Title": true}
 
