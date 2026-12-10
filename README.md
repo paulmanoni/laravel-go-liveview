@@ -272,7 +272,10 @@ page. It renders in the browser; the server sends its props.
 
 ## Reference
 
-- `Mount(ctx, *http.Request) error` loads state before the first render.
+- `Mount(ctx, *http.Request) error` (or `Mount(ctx) error`) loads state
+  before the first render. A lifecycle method (`Mount`, `Title`,
+  `Template`, and a component's `Mount`, `Update`, `Init`) with another
+  signature is an error at startup, not a method that never runs.
 - `Template() string` names the template; default is the lower-cased type name.
 - `Title() string` sets the default layout's `<title>`.
 - `live.Errorf` returns an error whose text the visitor sees; other errors

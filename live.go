@@ -25,15 +25,84 @@ import (
 	"io/fs"
 	"net/http"
 	"reflect"
+	"sort"
 	"strings"
 	"sync"
 	"time"
 )
 
 // Mounter is implemented by a page that loads its state from the
-// request before the first render.
+// request before the first render. A page that doesn't need the request
+// can declare Mount(ctx context.Context) error instead.
 type Mounter interface {
 	Mount(ctx context.Context, r *http.Request) error
+}
+
+// lifecycle is the signature of each method the engine calls by name, for
+// pages and for components. A method of one of these names with another
+// signature would never be called, so it is an error.
+var lifecycle = map[bool]map[string][]string{
+	true: { // pages
+		"Mount":    {"func(context.Context) error", "func(context.Context, *http.Request) error"},
+		"Template": {"func() string"},
+		"Title":    {"func() string"},
+	},
+	false: { // components
+		"Mount":  {"func(context.Context) error"},
+		"Update": {"func(context.Context) error"},
+		"Init":   {"func()"},
+	},
+}
+
+// checkLifecycle reports a lifecycle method of pt, a pointer to a page or
+// component struct, that the engine would not call.
+func checkLifecycle(pt reflect.Type, page bool) error {
+	kind := "component"
+	if page {
+		kind = "page"
+	}
+	names := make([]string, 0, len(lifecycle[page]))
+	for name := range lifecycle[page] {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		want := lifecycle[page][name]
+		m, ok := pt.MethodByName(name)
+		if !ok {
+			continue
+		}
+		// The method's type without its receiver, as it is written.
+		var in []string
+		for i := 1; i < m.Type.NumIn(); i++ {
+			in = append(in, m.Type.In(i).String())
+		}
+		got := "func(" + strings.Join(in, ", ") + ")"
+		switch m.Type.NumOut() {
+		case 0:
+		case 1:
+			got += " " + m.Type.Out(0).String()
+		default:
+			var out []string
+			for i := 0; i < m.Type.NumOut(); i++ {
+				out = append(out, m.Type.Out(i).String())
+			}
+			got += " (" + strings.Join(out, ", ") + ")"
+		}
+		fits := false
+		for _, w := range want {
+			fits = fits || w == got
+		}
+		if !fits {
+			sig := make([]string, len(want))
+			for i, w := range want {
+				sig[i] = name + strings.TrimPrefix(w, "func")
+			}
+			return fmt.Errorf("live: %s.%s is %s%s, so it would never run; a %s's %s is %s",
+				typeLabel(pt), name, name, strings.TrimPrefix(got, "func"), kind, name, strings.Join(sig, " or "))
+		}
+	}
+	return nil
 }
 
 // Templater names the template a page renders. Without it, a page of
@@ -195,16 +264,24 @@ func (e *Engine) renderPage(ctx context.Context, s *Session, page any) (string, 
 // Page panics when the page's template names an @event handler the page
 // doesn't have, or calls one with the wrong number of arguments.
 func (e *Engine) Page(newPage func() any) http.Handler {
+	if err := checkLifecycle(reflect.TypeOf(newPage()), true); err != nil {
+		panic(err)
+	}
 	if err := e.checkHandlers(newPage()); err != nil {
 		panic(err)
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		page := newPage()
-		if m, ok := page.(Mounter); ok {
-			if err := m.Mount(r.Context(), r); err != nil {
-				http.Error(w, e.errorText(err), statusOf(err))
-				return
-			}
+		var err error
+		switch m := page.(type) {
+		case Mounter:
+			err = m.Mount(r.Context(), r)
+		case interface{ Mount(context.Context) error }:
+			err = m.Mount(r.Context())
+		}
+		if err != nil {
+			http.Error(w, e.errorText(err), statusOf(err))
+			return
 		}
 		s, err := newSession(e, page)
 		if err != nil {
