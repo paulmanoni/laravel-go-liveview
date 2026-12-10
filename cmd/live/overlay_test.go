@@ -84,10 +84,12 @@ func local() { type Hidden struct{ lv.Component } }
 		t.Fatalf("scan: got %q, want %q", strings.Join(got, " "), want)
 	}
 
-	gocache, _ := exec.Command("go", "env", "GOCACHE").Output()
-	t.Setenv("GOCACHE", strings.TrimSpace(string(gocache)))
+	// Only the overlay moves to a temp dir: go keeps its own caches.
+	for _, v := range []string{"GOCACHE", "GOMODCACHE"} {
+		out, _ := exec.Command("go", "env", v).Output()
+		t.Setenv(v, strings.TrimSpace(string(out)))
+	}
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
-	t.Setenv("HOME", t.TempDir())
 	o := newOverlay(root)
 	if changed, err := o.refresh(); err != nil || !changed {
 		t.Fatalf("first refresh: %v %v", changed, err)
