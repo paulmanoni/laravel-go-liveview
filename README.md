@@ -86,41 +86,37 @@ A file in `components/` is a tag: `components/button.html` is
 
 ## Events
 
-| Attribute | Sends |
-| --- | --- |
-| `lv-click="Name"` | `lv-value-*` attributes of the element |
-| `lv-submit="Name"` | the form's fields, plus `lv-value-*` |
-| `lv-change` / `lv-input` | the field's value under its `name` |
-
-A handler is an exported method `func(ctx context.Context[, arg T]) error`.
-A struct `T` binds values by field name (or `live:"key"` tag); any other
-`T` takes the single value sent. `live.Push(ctx, live.Command{...})` runs a
-client command (`show`, `hide`, `toggle`, `focus`, `add_class`,
-`remove_class`, `dispatch`, `navigate`) after the patch.
-
-## Islands
-
-Mount a Vue (or any) client component inside a live page:
-
 ```html
-{{island "Week" "days" .Days "picked" (bind "Picked" .Picked) "onBook" (event "Book")}}
+<button @click="Add(1)">+1</button>
+<button @click="Delete(.ID)">Delete</button>          <!-- inside {{range}} -->
+<form @submit="Save">…</form>                          <!-- the form's fields -->
+<input name="q" @input.debounce.300ms="Search">        <!-- the field's value -->
+<input name="title" @keydown.enter="Add">
+<button @click="js.toggle('#menu')">Menu</button>      <!-- no round trip -->
 ```
 
-```js
-import { createApp, h, reactive } from "vue";
-import { vueIsland } from "/_live/vue.js";
-Live.island("Week", vueIsland({ createApp, h, reactive }, Week));
-```
-
-Props update in place when the server renders them differently. An
-`event` prop is a function that sends that event. A `bind` prop works
-with `v-model` and writes the field back, but only a field tagged
-`live:"client"`: what the browser may write is declared on the struct.
-`go run ./examples/islands` shows all three.
-
-Any framework works through `Live.island(name, (el, props, live) => ...)`:
-return `{update(props), destroy()}`, and call `live.set(prop, value)` or
-`live.push(event, args)`.
+- `Handler(args)` passes arguments by position; each is a template
+  expression evaluated at render (`.ID`, `1`, `'text'`). Without `(…)`, a
+  form sends its fields and a field sends its value, bound to a struct
+  argument by name (or `live:"key"` tag).
+- A handler is an exported method `func(ctx context.Context, args...) error`.
+  A missing handler or a wrong argument count fails when the page is
+  registered, with the file, line and a did-you-mean.
+- Modifiers: `prevent`, `stop`, `self`, `once`, `debounce.300ms`,
+  `throttle.300ms`, and keys (`enter`, `escape`, `space`, `tab`, arrows,
+  `delete`, `backspace`, single letters).
+- Events: `click`, `dblclick`, `submit`, `change`, `input`, `keydown`,
+  `keyup`, `focus`, `blur`, `mouseenter`, `mouseleave`. `lv:click` is an
+  alias of `@click`.
+- Client commands: `js.show`, `js.hide`, `js.toggle`, `js.focus` (a
+  selector), `js.addClass` / `js.removeClass` (selector, class),
+  `js.dispatch` (selector, event), `js.navigate` (url). Several, then a
+  handler: `@click="js.hide('#menu'); Save"`.
+- While an event is in flight its element has `aria-busy="true"` and the
+  `lv-busy` class.
+- `live.Push(ctx, live.Command{...})` runs the same commands from a handler.
+- On `<x-…>` tags, events fall through to the element where `{{attrs}}`
+  stands.
 
 ## Reference
 

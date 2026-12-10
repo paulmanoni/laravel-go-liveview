@@ -3,7 +3,16 @@
 (() => {
   "use strict";
   const PREFIX = "__LIVE_PREFIX__";
-  const EVENTS = ["click", "submit", "change", "input"];
+  // DOM event listened for -> the lv-* name templates use.
+  const EVENTS = {
+    click: "click", dblclick: "dblclick", submit: "submit", change: "change", input: "input",
+    keydown: "keydown", keyup: "keyup", focusin: "focus", focusout: "blur",
+    mouseover: "mouseenter", mouseout: "mouseleave",
+  };
+  const KEYS = { enter: "Enter", escape: "Escape", esc: "Escape", space: " ", tab: "Tab",
+    up: "ArrowUp", down: "ArrowDown", left: "ArrowLeft", right: "ArrowRight",
+    delete: "Delete", backspace: "Backspace" };
+  const timers = new WeakMap();
 
   // Islands: client components mounted where a template calls island.
   // Live.island(name, mount) registers one; mount(el, props, live)
@@ -45,22 +54,75 @@
         return;
       }
       if (!apply(root, msg)) send({ t: "resync" });
+      settle(root, msg.ref);
       mountIslands(root);
     };
     ws.onclose = () => root.classList.remove("lv-connected");
 
-    for (const type of EVENTS) {
-      root.addEventListener(type, (ev) => {
+    const busy = new Map(); // ref -> element
+    root.lvBusy = busy;
+    for (const [domType, type] of Object.entries(EVENTS)) {
+      root.addEventListener(domType, (ev) => {
         const el = ev.target.closest("[lv-" + type + "]");
         if (!el || !root.contains(el)) return;
-        if (type === "submit" || type === "click") ev.preventDefault();
-        const args = values(el);
-        if (type === "submit") Object.assign(args, formArgs(el));
-        else if ((type === "change" || type === "input") && "value" in el) {
-          args[el.name || "value"] = el.type === "checkbox" ? el.checked : el.value;
+        // mouseover/out fire for children too; act on entering and leaving el only
+        if ((domType === "mouseover" || domType === "mouseout") && el.contains(ev.relatedTarget)) return;
+        const mods = (el.getAttribute("lv-" + type + "-mods") || "").split(" ").filter(Boolean);
+        if (mods.includes("self") && ev.target !== el) return;
+        if (ev.key !== undefined) {
+          const keys = mods.filter((m) => KEYS[m] || m.length === 1).map((m) => KEYS[m] || m);
+          if (keys.length && !keys.some((k) => k.toLowerCase() === ev.key.toLowerCase())) return;
         }
-        send({ t: "event", name: el.getAttribute("lv-" + type), args });
+        if (type === "submit" || type === "click" || mods.includes("prevent")) ev.preventDefault();
+        if (mods.includes("stop")) ev.stopPropagation();
+        if (mods.includes("once")) {
+          if (el.lvOnce && el.lvOnce[type]) return;
+          (el.lvOnce = el.lvOnce || {})[type] = true;
+        }
+        const fire = () => {
+          const js = el.getAttribute("lv-" + type + "-js");
+          if (js) JSON.parse(js).forEach((cmd) => run(root, cmd));
+          const name = el.getAttribute("lv-" + type);
+          if (!name) return;
+          let args;
+          const pos = el.getAttribute("lv-" + type + "-args");
+          if (pos !== null) args = { $args: JSON.parse(pos) };
+          else {
+            args = values(el);
+            if (type === "submit") Object.assign(args, formArgs(el));
+            else if (type !== "click" && type !== "dblclick" && type !== "mouseenter" && type !== "mouseleave" && "value" in el && el.tagName !== "BUTTON") {
+              args[el.name || "value"] = el.type === "checkbox" ? el.checked : el.value;
+            }
+          }
+          const msg = { t: "event", name, args };
+          send(msg);
+          busy.set(msg.ref, el);
+          el.setAttribute("aria-busy", "true");
+          el.classList.add("lv-busy");
+        };
+        const timed = mods.find((m) => m.startsWith("debounce:") || m.startsWith("throttle:"));
+        if (!timed) return fire();
+        const [kind, ms] = timed.split(":");
+        const t = timers.get(el) || {};
+        timers.set(el, t);
+        if (kind === "debounce") {
+          clearTimeout(t[type]);
+          t[type] = setTimeout(fire, +ms);
+        } else if (!t[type] || Date.now() - t[type] >= +ms) {
+          t[type] = Date.now();
+          fire();
+        }
       });
+    }
+  }
+
+  function settle(root, ref) {
+    const el = root.lvBusy && root.lvBusy.get(ref);
+    if (!el) return;
+    root.lvBusy.delete(ref);
+    if (![...root.lvBusy.values()].includes(el)) {
+      el.removeAttribute("aria-busy");
+      el.classList.remove("lv-busy");
     }
   }
 

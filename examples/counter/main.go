@@ -16,7 +16,7 @@ var views embed.FS
 
 type Counter struct {
 	Count int
-	Err   string
+	Step  string
 }
 
 func (c *Counter) Title() string { return "Counter" }
@@ -26,8 +26,14 @@ func (c *Counter) Add(ctx context.Context, n int) error {
 	return nil
 }
 
+// Set takes the input's value: an event without (…) sends the field.
 func (c *Counter) Set(ctx context.Context, f struct{ Value int }) error {
 	c.Count = f.Value
+	return nil
+}
+
+func (c *Counter) SetStep(ctx context.Context, f struct{ Step string }) error {
+	c.Step = f.Step
 	return nil
 }
 

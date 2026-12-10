@@ -144,12 +144,25 @@ func (s *Session) call(ctx context.Context, name string, args map[string]any) (e
 		return &NoHandlerError{Name: name, Page: fmt.Sprintf("%T", s.page)}
 	}
 	mt := m.Type()
-	if mt.NumIn() < 1 || mt.NumIn() > 2 || mt.In(0) != ctxType ||
-		mt.NumOut() > 1 || (mt.NumOut() == 1 && mt.Out(0) != errType) {
+	if !isHandler(mt) {
 		return &NoHandlerError{Name: name, Page: fmt.Sprintf("%T", s.page)}
 	}
 	in := []reflect.Value{reflect.ValueOf(ctx)}
-	if mt.NumIn() == 2 {
+	if pos, ok := args["$args"].([]any); ok {
+		// @click="Move(.ID, 1)": arguments by position.
+		if len(pos) != mt.NumIn()-1 {
+			return &PublicError{Msg: fmt.Sprintf("live: %s takes %d arguments, got %d", name, mt.NumIn()-1, len(pos))}
+		}
+		for i, raw := range pos {
+			v, err := convert(mt.In(i+1), raw)
+			if err != nil {
+				return &PublicError{Msg: fmt.Sprintf("live: %s argument %d: %v", name, i+1, err)}
+			}
+			in = append(in, v)
+		}
+	} else if mt.NumIn() > 2 {
+		return &PublicError{Msg: fmt.Sprintf("live: %s takes %d arguments; pass them as @event=\"%s(…)\"", name, mt.NumIn()-1, name)}
+	} else if mt.NumIn() == 2 {
 		v, err := bindArg(mt.In(1), args)
 		if err != nil {
 			return &PublicError{Msg: fmt.Sprintf("live: %s: %v", name, err)}
@@ -166,6 +179,13 @@ func (s *Session) call(ctx context.Context, name string, args map[string]any) (e
 // SetEvent is the event an island sends to write a bound prop's field:
 // args "field" and "value".
 const SetEvent = "$set"
+
+// isHandler reports whether a method type is an event handler: a
+// context.Context, any arguments, and nothing or an error back.
+func isHandler(mt reflect.Type) bool {
+	return mt.NumIn() >= 1 && mt.In(0) == ctxType &&
+		(mt.NumOut() == 0 || mt.NumOut() == 1 && mt.Out(0) == errType)
+}
 
 var reservedMethods = map[string]bool{"Mount": true, "Template": true, "Title": true}
 
@@ -259,6 +279,16 @@ func convert(t reflect.Type, raw any) (reflect.Value, error) {
 				return reflect.ValueOf(false).Convert(t), nil
 			}
 			return reflect.ValueOf(true).Convert(t), nil
+		}
+	}
+	if t.Kind() == reflect.String && raw != nil {
+		if _, isStr := raw.(string); !isStr {
+			if _, scalar := raw.(float64); scalar {
+				return reflect.ValueOf(fmt.Sprint(raw)).Convert(t), nil
+			}
+			if _, scalar := raw.(bool); scalar {
+				return reflect.ValueOf(fmt.Sprint(raw)).Convert(t), nil
+			}
 		}
 	}
 	b, err := json.Marshal(raw)
