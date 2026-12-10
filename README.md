@@ -135,8 +135,13 @@ func (c *CartItem) Inc(ctx context.Context) error   { c.Qty++; return nil }
 - An instance is found again by its place in the page. Inside `{{range}}`
   it needs a `key` (a load-time error says so). When its key or place
   disappears, the instance is dropped.
-- Its template is one element. Events on its tag are refused: they belong
-  inside its template. Events in slot content still go to the caller.
+- `live.Emit(ctx, "removed", c.Item.ID)` in its handler tells the parent:
+  `<x-cart-item @removed="Remove">` runs the parent's
+  `Remove(ctx, id int)` with the emitted values. An event the parent
+  doesn't handle is ignored.
+- Its template is one element. DOM events on its tag (`@click`) are
+  refused: they belong inside its template. Events in slot content still
+  go to the caller.
 - `go run ./examples/cart` shows it.
 
 ## The live command

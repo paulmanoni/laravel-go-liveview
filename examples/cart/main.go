@@ -38,6 +38,11 @@ func (c *CartItem) Total() string { return money(c.Item.Cents * c.Qty) }
 
 func (c *CartItem) Inc(ctx context.Context) error { c.Qty++; return nil }
 
+// Remove tells the page, which owns the list.
+func (c *CartItem) Remove(ctx context.Context) error {
+	return live.Emit(ctx, "removed", c.Item.ID)
+}
+
 func (c *CartItem) Dec(ctx context.Context) error {
 	if c.Qty > 0 {
 		c.Qty--

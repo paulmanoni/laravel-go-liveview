@@ -24,6 +24,9 @@ func (c *Stepper) Add(ctx context.Context, n int) error {
 	return nil
 }
 
+func (c *Stepper) Done(ctx context.Context) error  { return Emit(ctx, "done", c.Label, c.N) }
+func (c *Stepper) Shout(ctx context.Context) error { return Emit(ctx, "unheard") }
+
 var _ = Register[Stepper]()
 
 type board struct {
@@ -43,10 +46,15 @@ func (b *board) Drop(ctx context.Context, id int) error {
 }
 func (b *board) Rename(ctx context.Context, t string) error { b.Title = t; return nil }
 func (b *board) Hit(ctx context.Context) error              { b.Hits++; return nil }
+func (b *board) Finish(ctx context.Context, label string, n int) error {
+	b.Title = label + " done"
+	b.Hits = n
+	return nil
+}
 
 var stepperFiles = map[string]string{
-	"components/stepper.html": `<div class="stepper">{{.Label}}: <b>{{.N}}</b> <button @click="Inc">+</button> <button @click="Add(10)">+10</button>{{.Children}}</div>`,
-	"board.html":              `<h1>{{.Title}}</h1><ul>{{range .Rows}}<li id="r{{.ID}}"><x-stepper key="{{.ID}}" :label=".Name"><a @click="Hit">hit</a></x-stepper></li>{{end}}</ul><p>{{.Hits}}</p>`,
+	"components/stepper.html": `<div class="stepper">{{.Label}}: <b>{{.N}}</b> <button @click="Inc">+</button> <button @click="Add(10)">+10</button><button @click="Done">done</button><button @click="Shout">!</button>{{.Children}}</div>`,
+	"board.html":              `<h1>{{.Title}}</h1><ul>{{range .Rows}}<li id="r{{.ID}}"><x-stepper key="{{.ID}}" :label=".Name" @done="Finish"><a @click="Hit">hit</a></x-stepper></li>{{end}}</ul><p>{{.Hits}}</p>`,
 }
 
 func TestLiveComponents(t *testing.T) {
@@ -101,6 +109,19 @@ func TestLiveComponents(t *testing.T) {
 		t.Fatalf("page render: %s", s.last)
 	}
 
+	// An emitted event runs the page's handler with its values, and the
+	// page renders; an event nobody handles renders the component only.
+	p = s.ComponentEvent(context.Background(), "c1", "Done", nil)
+	if p.Error != "" || p.C != "" || !strings.Contains(s.last, "<h1>a done</h1>") || !strings.Contains(s.last, "<p>0</p>") {
+		t.Fatalf("emit: %+v\n%s", p, s.last)
+	}
+	if p := s.ComponentEvent(context.Background(), "c1", "Shout", nil); p.Error != "" || p.C != "c1" {
+		t.Fatalf("unheard emit: %+v", p)
+	}
+	if err := Emit(context.Background(), "x"); err == nil {
+		t.Fatal("Emit outside a handler")
+	}
+
 	// Removing a row unmounts its component.
 	if p := s.Event(context.Background(), "Drop", map[string]any{"$args": []any{2.0}}); p.Error != "" {
 		t.Fatal(p.Error)
@@ -116,7 +137,8 @@ func TestLiveComponents(t *testing.T) {
 func TestLiveComponentErrors(t *testing.T) {
 	cases := map[string][2]string{
 		"no key":       {`{{range .Rows}}<x-stepper label="x" />{{end}}`, `inside {{range}}: give it key=`},
-		"event on tag": {`<x-stepper label="x" @click="Hit" />`, `its events are its own`},
+		"event on tag": {`<x-stepper label="x" @click="Hit" />`, `its DOM events are its own`},
+		"emit handler": {`<x-stepper label="x" @done="finish()" />`, `name a handler, as @done="Drop"`},
 	}
 	for name, c := range cases {
 		files := map[string]string{"board.html": c[0], "components/stepper.html": stepperFiles["components/stepper.html"]}
