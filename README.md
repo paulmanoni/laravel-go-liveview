@@ -243,6 +243,30 @@ for each instance when it appears; a plain `<script>` runs once per page.
 - Mistakes fail when templates load: `{{.Points}}` inside a script,
   `props.piont`, `push("Selct")`, or Vue's `onMounted`.
 
+### With Vite
+
+With the [Vite plugin](#islands) set up, set `live.Config{Vite: true}`.
+Component scripts are then built by Vite: npm packages,
+`<script setup lang="ts">`, and islands you import.
+
+```html
+<!-- product_card.html -->
+<div>
+  <h3>{{.Name}}</h3>
+  <StarRating :value=".Rating" load="visible" @rate="Rate" />
+</div>
+
+<script setup lang="ts">
+  import StarRating from "../islands/star-rating.vue";
+  import { Chart } from "chart.js";
+</script>
+```
+
+- The `StarRating` tag exists only in components that import it. Anywhere
+  else it is an error that names the import to add.
+- Each component's script and each imported island is its own chunk. A
+  page downloads them only when it shows that component or island.
+
 More options are in [Reference → Component scripts](#component-scripts-1).
 
 ## Streams
@@ -501,9 +525,11 @@ Other editors can run `live lsp` as an HTML language server.
   `onUpdate(fn)`, `onDestroy(fn)`, `onDisconnect(fn)`, `onReconnect(fn)`
   and `push(event, args)`. Variables belong to the instance.
 - Setup needs one root element, the one attributes fall through to.
-- Imports at the top of setup are hoisted into the module. Relative
-  imports of `.js` files resolve beside the template and are served under
-  `/_live/f/`; a package name needs an import map in the layout.
+- Imports at the top of setup are hoisted into the module. Without Vite,
+  relative imports of `.js` files resolve beside the template and are
+  served under `/_live/f/`; a package name needs an import map in the
+  layout. The plugin's `views` option (`resources/views`) is where it
+  looks for templates.
 - A patch leaves the attributes a script set on its root element. Mark
   the root `lv-ignore` when the script owns its children too.
 - A script with `src`, a non-JavaScript `type`, or `inline` stays in the

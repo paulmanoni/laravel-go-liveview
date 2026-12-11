@@ -75,6 +75,12 @@ type Config struct {
 	// skipped (see the README).
 	NoTracking bool
 
+	// Vite says the app's Vite build includes the laravel-go-liveview
+	// plugin, which builds component scripts: they may then use
+	// TypeScript, npm packages and imported islands, and the engine
+	// doesn't serve them itself.
+	Vite bool
+
 	// Owner names who a request comes from, such as a session id plus a
 	// user id. A page's socket joins only from a request with the same
 	// owner as the request that rendered it. Nil accepts any owner.
@@ -142,12 +148,15 @@ func New(cfg Config) (*Engine, error) {
 }
 
 func (e *Engine) parse() (*template.Template, error) {
-	t, handlers, scripts, err := loadTemplates(e.cfg.Templates, !e.cfg.NoTracking, e.cfg.Funcs)
+	t, handlers, scripts, err := loadTemplates(e.cfg.Templates, !e.cfg.NoTracking, e.cfg.Vite, e.cfg.Funcs)
 	if err != nil {
 		return nil, err
 	}
 	if e.handlers == nil {
 		e.handlers = handlers
+	}
+	if e.cfg.Vite {
+		scripts = nil // the Vite plugin builds them
 	}
 	b, err := bundleScripts(e.cfg.Prefix, e.cfg.Templates, scripts)
 	if err != nil {

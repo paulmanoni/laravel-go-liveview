@@ -36,14 +36,25 @@ type componentScript struct {
 	setupLine    int
 	plainLine    int
 	hasSetup     bool
+	islands      []importedIsland // islands setup imports, by tag
 }
+
+// importedIsland is an island a setup script imports: its tag exists
+// only in that component's template.
+type importedIsland struct {
+	name, spec string // StarRating, "../islands/star-rating.vue"
+	path       string // the file, resolved against the component's
+	line       int
+}
+
+func (cs *componentScript) hasScript() bool { return cs != nil && (cs.hasSetup || cs.plainLine != 0) }
 
 var jsTypes = map[string]bool{"": true, "module": true, "text/javascript": true, "application/javascript": true}
 
 // extractScripts takes a component template's scripts out of src. The
 // removed text is replaced with its newlines, so later errors keep their
 // line numbers.
-func extractScripts(file, tag, src string) (string, *componentScript, error) {
+func extractScripts(file, tag, src string, vite bool) (string, *componentScript, error) {
 	cs := &componentScript{tag: tag, file: file}
 	var out strings.Builder
 	last := 0
@@ -118,8 +129,8 @@ func extractScripts(file, tag, src string) (string, *componentScript, error) {
 			i = closeEnd - 1
 			continue
 		}
-		if lang != "" && lang != "js" {
-			return "", nil, fmt.Errorf("%s:%d: <script lang=%q>: component scripts are JavaScript; TypeScript needs the Vite plugin", file, ln, lang)
+		if lang != "" && lang != "js" && !(vite && lang == "ts") {
+			return "", nil, fmt.Errorf("%s:%d: <script lang=%q>: component scripts are JavaScript; TypeScript needs the Vite plugin (Config.Vite)", file, ln, lang)
 		}
 		if k := strings.Index(body, "{{"); k >= 0 {
 			return "", nil, fmt.Errorf("%s:%d: a component's script is shared by every instance, so it can't hold template actions%s", file, line(src, bodyAt+k), actionHint(body[k:], setup))
@@ -145,7 +156,87 @@ func extractScripts(file, tag, src string) (string, *componentScript, error) {
 		return src, nil, nil
 	}
 	out.WriteString(src[last:])
-	return out.String(), cs, nil
+	text := out.String()
+	if cs.hasSetup {
+		cs.takeIslandImports()
+		if len(cs.islands) > 0 && !vite {
+			is := cs.islands[0]
+			return "", nil, fmt.Errorf("%s:%d: import %s from %q: importing an island needs the Vite plugin (Config.Vite)", file, is.line, is.name, is.spec)
+		}
+		text = cs.rewriteIslandTags(text)
+	}
+	if !cs.hasScript() {
+		return text, nil, nil
+	}
+	return text, cs, nil
+}
+
+var islandImport = regexp.MustCompile(`(?m)^[ \t]*import\s+([A-Z][\w$]*)\s+from\s*["']([^"']+\.(?:vue|jsx|tsx))["']\s*;?`)
+
+// takeIslandImports moves setup's island imports into cs.islands. A
+// setup left with no code is no setup.
+func (cs *componentScript) takeIslandImports() {
+	body := cs.setup
+	for _, m := range islandImport.FindAllStringSubmatchIndex(body, -1) {
+		spec := body[m[4]:m[5]]
+		cs.islands = append(cs.islands, importedIsland{
+			name: body[m[2]:m[3]],
+			spec: spec,
+			path: path.Join(path.Dir(cs.file), spec),
+			line: cs.setupLine + strings.Count(body[:m[0]], "\n"),
+		})
+	}
+	cs.setup = islandImport.ReplaceAllStringFunc(body, func(s string) string { return strings.Repeat("\n", strings.Count(s, "\n")) })
+	if strings.TrimSpace(stripJSComments(cs.setup)) == "" {
+		cs.hasSetup, cs.setup = false, ""
+	}
+}
+
+// rewriteIslandTags turns <StarRating …> into <island:star-rating …>.
+func (cs *componentScript) rewriteIslandTags(src string) string {
+	for _, is := range cs.islands {
+		tag := "island:" + islandTag(is.path)
+		re := regexp.MustCompile(`(</?)` + regexp.QuoteMeta(is.name) + `([\s/>])`)
+		src = re.ReplaceAllString(src, "${1}"+tag+"${2}")
+	}
+	return src
+}
+
+var pascalTag = regexp.MustCompile(`<([A-Z][A-Za-z0-9]*)[\s/>]`)
+
+// checkPascalTags reports a <StarRating> tag no import names.
+func checkPascalTags(file, src string, islands map[string]*islandFile) error {
+	for _, m := range pascalTag.FindAllStringSubmatchIndex(src, -1) {
+		name := src[m[2]:m[3]]
+		lower := strings.ToLower(name)
+		if tagAttrs[lower] != nil || voidElements[lower] || strings.ToUpper(name) == name {
+			continue // <DIV>: HTML in capitals
+		}
+		hint := "; islands are imported in a component's <script setup>"
+		if f := islands[islandTag(name)]; f != nil {
+			hint = fmt.Sprintf("; add import %s from %q to <script setup>", name, relPath(path.Dir(file), f.path))
+		}
+		return fmt.Errorf("%s:%d: <%s> is not imported%s", file, line(src, m[0]), name, hint)
+	}
+	return nil
+}
+
+// relPath is to, relative to the folder from, as an import spells it.
+func relPath(from, to string) string {
+	fp := strings.Split(path.Clean(from), "/")
+	tp := strings.Split(path.Clean(to), "/")
+	if from == "." {
+		fp = nil
+	}
+	i := 0
+	for i < len(fp) && i < len(tp)-1 && fp[i] == tp[i] {
+		i++
+	}
+	up := strings.Repeat("../", len(fp)-i)
+	if up == "" {
+		up = "./"
+	}
+	return up + strings.Join(tp[i:], "/")
 }
 
 var simpleField = regexp.MustCompile(`^\{\{-?\s*\.([A-Za-z_]\w*)\s*-?\}\}`)

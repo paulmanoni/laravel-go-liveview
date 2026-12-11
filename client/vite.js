@@ -10,6 +10,14 @@
 // and mounted with the adapter its extension calls for. The registrations
 // are added to the app's entry (resources/js/app.*), which the layout
 // already loads with {{vite "resources/js/app.js"}}.
+//
+// It also builds component scripts (set live.Config{Vite: true}): each
+// .html template under views (resources/views) with a <script setup> or
+// a plain <script> becomes a module of its own, fetched the first time a
+// page shows that component, where imports resolve like in any Vite
+// module and lang="ts" works. An island a setup script imports
+// (import StarRating from "../islands/star-rating.vue") is registered
+// here too, as its own chunk.
 import fs from "node:fs";
 import path from "node:path";
 
@@ -65,51 +73,166 @@ const adapters = {
   }`,
 };
 
-// islandsModule is the virtual module that registers every island.
-export function islandsModule(files) {
+// islandsModule is the virtual module that registers every island, and
+// the loader of every component script.
+export function islandsModule(files, components = []) {
   const lines = [
     "const register = (name, load) => window.Live && window.Live.lazyIsland",
     "  ? window.Live.lazyIsland(name, load)",
     "  : (window.__lvIslands = window.__lvIslands || []).push([name, load]);",
   ];
   const seen = new Map();
-  for (const file of files) {
+  const all = [...files];
+  for (const c of components) all.push(...c.islands);
+  for (const file of all) {
     const name = islandName(file);
+    if (seen.get(name) === file) continue;
     if (seen.has(name)) throw new Error(`live: ${seen.get(name)} and ${file} are both the island ${name}; rename one`);
     seen.set(name, file);
-    lines.push(`register(${JSON.stringify(name)}, ${adapters[kinds[path.extname(file)]](file.split(path.sep).join("/"))});`);
+    lines.push(`register(${JSON.stringify(name)}, ${adapters[kinds[path.extname(file)]](slash(file))});`);
+  }
+  const scripts = components.filter((c) => c.script);
+  if (scripts.length) {
+    lines.push("const components = {");
+    for (const c of scripts) lines.push(`  ${JSON.stringify(c.tag)}: () => import(${JSON.stringify(scriptId(c.file, c.lang))}),`);
+    lines.push("};");
+    lines.push("if (window.Live && window.Live.components) window.Live.components(components);");
+    lines.push("else window.__lvComponents = Object.assign(window.__lvComponents || {}, components);");
   }
   return lines.join("\n") + "\n";
 }
 
+const slash = (p) => p.split(path.sep).join("/");
+const SCRIPT = "?live-script";
+const scriptId = (file, lang) => slash(file) + SCRIPT + "&lang." + (lang === "ts" ? "ts" : "js");
+
+const scriptTag = /<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi;
+const islandImport = /^[ \t]*import\s+([A-Z][\w$]*)\s+from\s*["']([^"']+\.(?:vue|jsx|tsx))["']\s*;?/gm;
+const leadingImport = /^\s*import\s*(?:[\w$*{][^;'"]*?\bfrom\s*)?["']([^"']+)["']\s*;?/;
+const jsTypes = new Set(["", "module", "text/javascript", "application/javascript"]);
+
+// readComponent reads a template's scripts as the server takes them out:
+// <script setup> and a plain <script>, not src, inline or data blocks.
+export function readComponent(src) {
+  const out = { setup: null, plain: null, lang: "js", islands: [] };
+  for (const m of src.matchAll(scriptTag)) {
+    const attrs = m[1];
+    const type = (/\btype\s*=\s*["']([^"']*)["']/i.exec(attrs) || [])[1] || "";
+    if (/\bsrc\s*=/i.test(attrs) || /(^|\s)inline(\s|=|$)/i.test(attrs) || !jsTypes.has(type.toLowerCase().trim())) continue;
+    if (/(^|\s)setup(\s|=|$)/i.test(attrs)) {
+      out.setup = m[2];
+      if (/\blang\s*=\s*["']ts["']/i.test(attrs)) out.lang = "ts";
+    } else out.plain = m[2];
+  }
+  if (out.setup != null) {
+    out.setup = out.setup.replace(islandImport, (s, name, spec) => {
+      out.islands.push(spec);
+      return "\n".repeat(s.split("\n").length - 1);
+    });
+    if (!out.setup.replace(/\/\/.*|\/\*[\s\S]*?\*\//g, "").trim()) out.setup = null;
+  }
+  return out;
+}
+
+// componentModule is a template's scripts as one module: setup's imports
+// first, then the plain script, then setup as the default export.
+export function componentModule(src) {
+  const c = readComponent(src);
+  let imports = "";
+  let setup = c.setup || "";
+  for (;;) {
+    const m = leadingImport.exec(setup);
+    if (!m) break;
+    imports += m[0].trim() + "\n";
+    setup = "\n".repeat(m[0].split("\n").length - 1) + setup.slice(m[0].length);
+  }
+  let code = imports + (c.plain != null ? c.plain + "\n" : "");
+  code += c.setup != null
+    ? "export default ({ el, props, onUpdate, onDestroy, onDisconnect, onReconnect, push }) => {" + setup + "};\n"
+    : "export default null;\n";
+  return { code, lang: c.lang };
+}
+
+// findComponents reads every template under dir for scripts and the
+// islands they import.
+export function findComponents(dir) {
+  const out = [];
+  const walk = (d) => {
+    let entries = [];
+    try {
+      entries = fs.readdirSync(d, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const e of entries) {
+      const p = path.join(d, e.name);
+      if (e.isDirectory()) {
+        if (e.name !== "node_modules") walk(p);
+        continue;
+      }
+      if (path.extname(e.name) !== ".html") continue;
+      const c = readComponent(fs.readFileSync(p, "utf8"));
+      if (c.setup == null && c.plain == null && !c.islands.length) continue;
+      out.push({
+        file: p,
+        tag: path.basename(e.name, ".html").replace(/_/g, "-"),
+        script: c.setup != null || c.plain != null,
+        lang: c.lang,
+        islands: c.islands.map((spec) => path.resolve(path.dirname(p), spec)),
+      });
+    }
+  };
+  walk(dir);
+  return out.sort((a, b) => (a.file < b.file ? -1 : 1));
+}
+
 export default function live(options = {}) {
   const entry = options.entry || /resources[\\/]js[\\/]app\.(js|ts|jsx|tsx)$/;
-  let dir;
+  let dir, views;
   return {
     name: "laravel-go-liveview",
     configResolved(config) {
       dir = path.resolve(config.root, options.dir || "resources/views/live");
+      views = path.resolve(config.root, options.views || "resources/views");
     },
     resolveId(id) {
       if (id === VIRTUAL) return "\0" + VIRTUAL;
+      if (id.includes(SCRIPT)) return id;
     },
     load(id) {
-      if (id === "\0" + VIRTUAL) return islandsModule(findIslands(dir));
+      if (id === "\0" + VIRTUAL) return islandsModule(findIslands(dir), findComponents(views));
+      if (!id.includes(SCRIPT)) return;
+      const file = id.slice(0, id.indexOf("?"));
+      this.addWatchFile(file);
+      // An id ending in lang.ts is TypeScript to Vite, which strips it.
+      return { code: componentModule(fs.readFileSync(file, "utf8")).code, map: null };
     },
     transform(code, id) {
       if (entry.test(id.split("?")[0])) return { code: `import ${JSON.stringify(VIRTUAL)};\n` + code, map: null };
     },
     configureServer(server) {
-      // A new or deleted island changes the registrations.
+      // A new or deleted island changes the registrations; so does any
+      // template edit, which may add a script or an import.
       server.watcher.add(dir);
-      const changed = (file) => {
-        if (!kinds[path.extname(file)] || !path.resolve(file).startsWith(dir)) return;
+      server.watcher.add(views);
+      const invalidate = () => {
         const mod = server.moduleGraph.getModuleById("\0" + VIRTUAL);
         if (mod) server.moduleGraph.invalidateModule(mod);
-        server.ws.send({ type: "full-reload" });
+      };
+      const changed = (file) => {
+        const abs = path.resolve(file);
+        if (kinds[path.extname(file)] && abs.startsWith(dir)) {
+          invalidate();
+          server.ws.send({ type: "full-reload" });
+        } else if (path.extname(file) === ".html" && abs.startsWith(views)) {
+          invalidate();
+          for (const m of server.moduleGraph.getModulesByFile(abs) || []) server.moduleGraph.invalidateModule(m);
+          server.ws.send({ type: "full-reload" });
+        }
       };
       server.watcher.on("add", changed);
       server.watcher.on("unlink", changed);
+      server.watcher.on("change", (file) => path.extname(file) === ".html" && changed(file));
     },
   };
 }

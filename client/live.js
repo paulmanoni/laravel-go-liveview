@@ -503,7 +503,9 @@
       if (root.lvIslands.has(el)) continue;
       const entry = registry.get(el.getAttribute("data-lv-island"));
       if (!entry) continue;
-      // Held until mounted, so a morph still updates its props.
+      // Held until mounted, so a morph still updates its props, and
+      // leaves the attributes its framework adds (Vue's data-v-app).
+      el.lvServerAttrs = new Map([...el.attributes].map((a) => [a.name, a.value]));
       const pending = {};
       root.lvIslands.set(el, pending);
       when(el, async () => {
@@ -690,7 +692,7 @@
       return;
     }
     const island = root.lvIslands.get(from);
-    const server = from.lvServerAttrs; // a script's root: what the server last sent
+    const server = from.lvServerAttrs; // a script's or island's root: what the server last sent
     if (from.hasAttribute("lv-ignore") && !island && !server) return;
     const props = from.getAttribute("data-lv-props");
     if (server) {
