@@ -411,6 +411,10 @@ laravel live:dev
   both the dev server and your app.
   Everything `laravel dev` starts (air, a queue worker) builds with the
   components registered, so `.air.toml` needs nothing.
+- In a module that requires vuka, whose `go` shim builds with an overlay
+  of its own, both commands write the registrations as
+  `zz_live_register.go` files in the packages instead. Commit them: any
+  build, `air` and `go test` included, then registers the components.
 - `laravel live:build -o bin/app` is `go build` with the same
   registration, for the binary you deploy.
 - Pages are ordinary framework routes, so `.Name`, `.Middleware` and
