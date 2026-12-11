@@ -3,6 +3,7 @@ package live
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -16,10 +17,19 @@ type browser struct {
 	statics map[int][]string
 	strs    map[int]string
 	trees   map[string]any // decoded frames, or a string for an html entry
+	streams map[int]*cstream
 }
 
+type cstream struct {
+	keys  []string
+	items []*cframe
+	limit int
+}
+
+type cstreamRef int
+
 func newBrowser() *browser {
-	return &browser{statics: map[int][]string{}, strs: map[int]string{}, trees: map[string]any{}}
+	return &browser{statics: map[int][]string{}, strs: map[int]string{}, trees: map[string]any{}, streams: map[int]*cstream{}}
 }
 
 type cframe struct {
@@ -74,6 +84,9 @@ func (b *browser) decode(t *testing.T, v any) any {
 	case string:
 		return v
 	case map[string]any:
+		if _, ok := v["st"]; ok {
+			return b.stream(t, v)
+		}
 		if id, ok := v["id"]; ok {
 			return cref(id.(string))
 		}
@@ -114,6 +127,60 @@ func (b *browser) decode(t *testing.T, v any) any {
 	}
 	t.Fatalf("decode %T", v)
 	return nil
+}
+
+func (b *browser) stream(t *testing.T, v map[string]any) cstreamRef {
+	id := num(v["st"])
+	s := b.streams[id]
+	if s == nil || v["rs"] != nil {
+		ns := &cstream{}
+		if s != nil {
+			ns.limit = s.limit
+		}
+		s = ns
+		b.streams[id] = s
+	}
+	if v["lm"] != nil {
+		s.limit = num(v["lm"])
+	}
+	if dx, ok := v["dx"].([]any); ok {
+		for _, k := range dx {
+			if i := slices.Index(s.keys, k.(string)); i >= 0 {
+				s.keys = slices.Delete(s.keys, i, i+1)
+				s.items = slices.Delete(s.items, i, i+1)
+			}
+		}
+	}
+	front := false
+	its, _ := v["it"].([]any)
+	for _, x := range its {
+		e := x.([]any)
+		at, key, f := num(e[0]), e[1].(string), b.decode(t, e[2]).(*cframe)
+		i := -1
+		if key != "" {
+			i = slices.Index(s.keys, key)
+		}
+		switch {
+		case i >= 0:
+			s.items[i] = f
+		case at == 0:
+			s.keys = append([]string{key}, s.keys...)
+			s.items = append([]*cframe{f}, s.items...)
+			front = true
+		default:
+			s.keys = append(s.keys, key)
+			s.items = append(s.items, f)
+			front = false
+		}
+	}
+	for s.limit > 0 && len(s.items) > s.limit {
+		if front {
+			s.keys, s.items = s.keys[:len(s.keys)-1], s.items[:len(s.items)-1]
+		} else {
+			s.keys, s.items = s.keys[1:], s.items[1:]
+		}
+	}
+	return cstreamRef(id)
 }
 
 func num(v any) int {
@@ -232,6 +299,10 @@ func (b *browser) write(sb *strings.Builder, n any) {
 		}
 	case cref:
 		b.write(sb, b.trees[string(n)])
+	case cstreamRef:
+		for _, it := range b.streams[int(n)].items {
+			b.write(sb, it)
+		}
 	}
 }
 

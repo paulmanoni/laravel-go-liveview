@@ -31,10 +31,11 @@ type Session struct {
 	sh *shadow // what the browser holds
 	js []Command
 
-	emits []emitted
-	comps map[string]*liveEntry // live components by identity path
-	byCID map[string]string     // DOM id -> path
-	nextC int
+	emits   []emitted
+	streams map[*streamCore]bool  // streams the last render wrote
+	comps   map[string]*liveEntry // live components by identity path
+	byCID   map[string]string     // DOM id -> path
+	nextC   int
 }
 
 // Command is a client-side command a handler pushes with Push.
@@ -62,7 +63,7 @@ func newSession(e *Engine, page any) (*Session, error) {
 	if reflect.TypeOf(page).Kind() != reflect.Pointer {
 		return nil, fmt.Errorf("page %T must be a pointer", page)
 	}
-	return &Session{e: e, id: newID(), page: page, comps: map[string]*liveEntry{}, byCID: map[string]string{}, sh: newShadow(&e.statics)}, nil
+	return &Session{e: e, id: newID(), page: page, comps: map[string]*liveEntry{}, streams: map[*streamCore]bool{}, byCID: map[string]string{}, sh: newShadow(&e.statics)}, nil
 }
 
 // ID is the session's id, written into the page's root element.
@@ -226,6 +227,7 @@ func (s *Session) update(ctx context.Context, path string, entry *liveEntry) ([]
 		return insts, order, nil
 	}
 	track := !s.e.cfg.NoTracking
+	clear(s.streams)
 	snap := s.sh.snapshot()
 	insts, order, err := render(track)
 	if err != nil {
@@ -251,7 +253,16 @@ func (s *Session) update(ctx context.Context, path string, entry *liveEntry) ([]
 			return nil, err
 		}
 	}
+	s.streamsSent()
 	return trees, nil
+}
+
+// streamsSent drops the stream items the browser now holds.
+func (s *Session) streamsSent() {
+	for c := range s.streams {
+		c.sent()
+	}
+	clear(s.streams)
 }
 
 // renderComponent renders one live component again.
@@ -312,12 +323,15 @@ func (s *Session) Render() Patch {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.sh = newShadow(&s.e.statics)
+	clear(s.streams)
 	out, err := s.e.renderPage(context.WithValue(context.Background(), sessionKey{}, s), s, s.page)
 	if err != nil {
 		return Patch{Error: s.e.errorText(err)}
 	}
 	insts, order := pageTrees(out)
-	return Patch{Trees: s.sh.entries(insts, order)}
+	trees := s.sh.entries(insts, order)
+	s.streamsSent()
+	return Patch{Trees: trees}
 }
 
 var (
