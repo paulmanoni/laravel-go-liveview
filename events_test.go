@@ -32,7 +32,8 @@ func TestEventAttrs(t *testing.T) {
 <input @input.debounce.250ms="Search" name="q">
 <button @click="js.toggle('#menu'); Save" @keydown.enter.prevent="Save">save</button>
 <a lv:click="Move(1, 'two')">x</a>
-<x-button @click="Save">ok</x-button>
+<Button @click="Save">ok</Button>
+<script setup>import Button from "./components/button"</script>
 <script>if (a<b && c>d) { x = "@click" }</script>`,
 	}
 	for k, v := range shopComponents {

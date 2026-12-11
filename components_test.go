@@ -72,10 +72,15 @@ var shopComponents = map[string]string{
 
 func TestComponents(t *testing.T) {
 	files := map[string]string{
-		"shop.html": `<x-card :title=".Title">
-<ul>{{range .Items}}<li id="item-{{.ID}}">{{.Name}} <x-button variant="danger" class="sm" id="rm-{{.ID}}" @click="Remove(.ID)">Remove {{.Name}}</x-button></li>{{end}}</ul>
-<x-slot:footer><x-button :disabled=".Busy">Save</x-button> <x-badge :n="len .Items" /></x-slot:footer>
-</x-card>`,
+		"shop.html": `<script setup>
+import Card from "./components/card"
+import Button from "./components/button"
+import Badge from "./components/form/badge"
+</script>
+<Card :title=".Title">
+<ul>{{range .Items}}<li id="item-{{.ID}}">{{.Name}} <Button variant="danger" class="sm" id="rm-{{.ID}}" @click="Remove(.ID)">Remove {{.Name}}</Button></li>{{end}}</ul>
+<x-slot:footer><Button :disabled=".Busy">Save</Button> <Badge :n="len .Items" /></x-slot:footer>
+</Card>`,
 	}
 	for k, v := range shopComponents {
 		files[k] = v
@@ -92,23 +97,37 @@ func TestComponents(t *testing.T) {
 	}
 }
 
+// shopImports is the <script setup> importing the shop components src uses.
+func shopImports(src string) string {
+	var b strings.Builder
+	for _, c := range [][2]string{{"Button", "./components/button"}, {"Card", "./components/card"}, {"Badge", "./components/form/badge"}, {"Link", "./components/link"}} {
+		if strings.Contains(src, "<"+c[0]) {
+			b.WriteString(`import ` + c[0] + ` from "` + c[1] + `";`)
+		}
+	}
+	if b.Len() == 0 {
+		return ""
+	}
+	return "<script setup>" + b.String() + "</script>"
+}
+
 func TestComponentErrors(t *testing.T) {
 	cases := map[string]string{
-		`<x-buton>Save</x-buton>`:                `shop.html:1: <x-buton>: no component "buton" (did you mean x-button?)`,
-		`<x-card title="a" titel="a">x</x-card>`: `shop.html:1: <x-card titel>: Card has no prop "titel" and <section> takes no such attribute (did you mean title?)`,
-		`<x-card>x</x-card>`:                     `shop.html:1: <x-card>: title is required`,
-		`<x-badge n="two" />`:                    `<x-badge n="two">`,
-		`<x-badge n />`:                          `give n a value`,
-		`<x-badge>x</x-badge>`:                   `Badge has no Children live.Node field`,
-		`<x-card title="a"><x-slot:foot>x</x-slot:foot></x-card>`: `Card has no slot "foot" (add a live.Node field Foot) (did you mean footer?)`,
-		`<x-button :disabled="len .Items">x</x-button>`:           `a int doesn't fit Button.Disabled, a bool`,
-		"\n\n<x-card title=\"a\">x":                               `shop.html:3: <x-card>: no </x-card>`,
-		`<x-button :disabled="">x</x-button>`:                     `an expression is empty`,
-		`<x-slot:footer>x</x-slot:footer>`:                        `belongs directly inside a component tag`,
-		`<x-button :disabled=".Nope">x</x-button>`:                `can't evaluate field Nope`,
+		`<Buton>Save</Buton>`:                `shop.html:1: <Buton> is not imported (did you mean Button?)`,
+		`<Card title="a" titel="a">x</Card>`: `shop.html:1: <Card titel>: Card has no prop "titel" and <section> takes no such attribute (did you mean title?)`,
+		`<Card>x</Card>`:                     `shop.html:1: <Card>: title is required`,
+		`<Badge n="two" />`:                  `<Badge n="two">`,
+		`<Badge n />`:                        `give n a value`,
+		`<Badge>x</Badge>`:                   `Badge has no Children live.Node field`,
+		`<Card title="a"><x-slot:foot>x</x-slot:foot></Card>`: `Card has no slot "foot" (add a live.Node field Foot) (did you mean footer?)`,
+		`<Button :disabled="len .Items">x</Button>`:           `a int doesn't fit Button.Disabled, a bool`,
+		"\n\n<Card title=\"a\">x":                             `shop.html:3: <Card>: no </Card>`,
+		`<Button :disabled="">x</Button>`:                     `an expression is empty`,
+		`<x-slot:footer>x</x-slot:footer>`:                    `belongs directly inside a component tag`,
+		`<Button :disabled=".Nope">x</Button>`:                `can't evaluate field Nope`,
 	}
 	for src, want := range cases {
-		files := map[string]string{"shop.html": src}
+		files := map[string]string{"shop.html": shopImports(src) + src}
 		for k, v := range shopComponents {
 			files[k] = v
 		}
@@ -134,8 +153,8 @@ type Link struct {
 var _ = Register[Link]()
 
 func TestComponentAttrsSafety(t *testing.T) {
-	for _, src := range []string{`<x-button onclick="alert(1)">x</x-button>`, `<x-link onClick="alert(1)" />`} {
-		files := map[string]string{"shop.html": src, "components/link.html": `<a>{{len .Rest}}</a>`}
+	for _, src := range []string{`<Button onclick="alert(1)">x</Button>`, `<Link onClick="alert(1)" />`} {
+		files := map[string]string{"shop.html": shopImports(src) + src, "components/link.html": `<a>{{len .Rest}}</a>`}
 		for k, v := range shopComponents {
 			files[k] = v
 		}
@@ -144,7 +163,7 @@ func TestComponentAttrsSafety(t *testing.T) {
 		}
 	}
 	// Attrs takes anything else, and the root still gets it.
-	got := renderPage(t, map[string]string{"shop.html": `<x-link href="/x" data-n="1" />`, "components/link.html": `<a class="l">{{len .Rest}}</a>`}, &shop{})
+	got := renderPage(t, map[string]string{"shop.html": `<script setup>import Link from "./components/link"</script><Link href="/x" data-n="1" />`, "components/link.html": `<a class="l">{{len .Rest}}</a>`}, &shop{})
 	if want := `<a class="l" href="/x" data-n="1">2</a>`; !strings.Contains(got, want) {
 		t.Errorf("got %s, want %s", got, want)
 	}
@@ -162,7 +181,7 @@ var _ = Register[Field]()
 
 func TestComponentRoot(t *testing.T) {
 	files := map[string]string{
-		"shop.html": `<x-field label="Name" class="wide" name="n" placeholder="{{.Title}}" />`,
+		"shop.html": `<script setup>import Field from "./components/field"</script><Field label="Name" class="wide" name="n" placeholder="{{.Title}}" />`,
 		// Two roots: the attrs marker picks the element extras land on.
 		"components/field.html": `<label>{{.Label}}</label>
 <input attrs class="in {{if .Hint}}hinted{{end}}" type="text">`,
@@ -187,7 +206,7 @@ func TestComponentRoot(t *testing.T) {
 // components/: the file named after a component struct is its template.
 func TestComponentBesideStruct(t *testing.T) {
 	got := renderPage(t, map[string]string{
-		"shop.html":         `<p>{{.Title}}</p><x-badge n="3" />`,
+		"shop.html":         `<script setup>import Badge from "./badge"</script><p>{{.Title}}</p><Badge n="3" />`,
 		"badge.html":        `<i>{{.N}}</i>`,
 		"widgets/card.html": `<div>{{.Title}}{{.Children}}</div>`,
 	}, &shop{Title: "Orders"})
@@ -196,7 +215,7 @@ func TestComponentBesideStruct(t *testing.T) {
 	}
 
 	fsys := fstest.MapFS{
-		"shop.html":  {Data: []byte(`<x-panel />`)},
+		"shop.html":  {Data: []byte(`<script setup>import Panel from "./panel"</script><Panel />`)},
 		"panel.html": {Data: []byte(`<div></div>`)},
 	}
 	_, err := New(Config{Templates: fsys})
@@ -214,7 +233,7 @@ func (eventPage) Add(ctx context.Context) error { return nil }
 // no single root has nowhere to put it.
 func TestComponentEventNeedsRoot(t *testing.T) {
 	fsys := fstest.MapFS{
-		"page.html":  {Data: []byte(`<x-badge n="1" @click="Add()" />`)},
+		"page.html":  {Data: []byte(`<script setup>import Badge from "./badge"</script><Badge n="1" @click="Add()" />`)},
 		"badge.html": {Data: []byte(`N {{.N}}`)},
 	}
 	_, err := New(Config{Templates: fsys})
@@ -222,7 +241,7 @@ func TestComponentEventNeedsRoot(t *testing.T) {
 		t.Fatalf("got %v", err)
 	}
 	got := renderPage(t, map[string]string{
-		"page.html":  `<x-badge n="1" @click="Add()" />`,
+		"page.html":  `<script setup>import Badge from "./badge"</script><Badge n="1" @click="Add()" />`,
 		"badge.html": `<i>{{.N}}</i>`,
 	}, &eventPage{})
 	if !strings.Contains(got, `<i lv-click="Add" lv-click-args="[]">1</i>`) {

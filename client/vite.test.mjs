@@ -62,9 +62,16 @@ fs.writeFileSync(path.join(root, "templates/components/product_card.html"), `<di
 <script type="application/json">{}</script>`);
 fs.writeFileSync(path.join(root, "templates/components/only_islands.html"), `<div><StarRating /></div>
 <script setup>import StarRating from "../islands/star-rating.vue";</script>`);
-fs.writeFileSync(path.join(root, "templates/page.html"), `<p>no scripts</p>`);
+fs.writeFileSync(path.join(root, "templates/page.html"), `<script setup>
+  import ProductCard from "./components/product_card"; import OnlyIslands from "./components/only_islands"
+</script>
+<ProductCard /><OnlyIslands />`);
+fs.writeFileSync(path.join(root, "templates/components/with_util.html"), `<i></i>
+<script setup>import Util from "./util"; import ProductCard from "./product_card.html"; Util(el)</script>`);
 const comps = findComponents(path.join(root, "templates"));
-check(comps.length === 2, "two templates with scripts or imports");
+check(comps.length === 3, "a page of component imports has no script");
+const util = componentModule(fs.readFileSync(path.join(root, "templates/components/with_util.html"), "utf8"), path.join(root, "templates/components/with_util.html")).code;
+check(util.includes('import Util from "./util"') && !util.includes("product_card"), "drops component imports, keeps a script's");
 const card = comps.find((c) => c.tag === "product-card");
 check(card && card.script && card.lang === "ts" && card.islands[0] === path.join(root, "templates/islands/star-rating.vue"), "reads a component");
 const only = comps.find((c) => c.tag === "only-islands");

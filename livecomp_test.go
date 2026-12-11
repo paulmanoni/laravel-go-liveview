@@ -54,7 +54,7 @@ func (b *board) Finish(ctx context.Context, label string, n int) error {
 
 var stepperFiles = map[string]string{
 	"components/stepper.html": `<div class="stepper">{{.Label}}: <b>{{.N}}</b> <button @click="Inc">+</button> <button @click="Add(10)">+10</button><button @click="Done">done</button><button @click="Shout">!</button>{{.Children}}</div>`,
-	"board.html":              `<h1>{{.Title}}</h1><ul>{{range .Rows}}<li id="r{{.ID}}"><x-stepper key="{{.ID}}" :label=".Name" @done="Finish"><a @click="Hit">hit</a></x-stepper></li>{{end}}</ul><p>{{.Hits}}</p>`,
+	"board.html":              `<script setup>import Stepper from "./components/stepper"</script><h1>{{.Title}}</h1><ul>{{range .Rows}}<li id="r{{.ID}}"><Stepper key="{{.ID}}" :label=".Name" @done="Finish"><a @click="Hit">hit</a></Stepper></li>{{end}}</ul><p>{{.Hits}}</p>`,
 }
 
 func TestLiveComponents(t *testing.T) {
@@ -151,12 +151,12 @@ func TestLiveComponents(t *testing.T) {
 
 func TestLiveComponentErrors(t *testing.T) {
 	cases := map[string][2]string{
-		"no key":       {`{{range .Rows}}<x-stepper label="x" />{{end}}`, `inside {{range}}: give it key=`},
-		"event on tag": {`<x-stepper label="x" @click="Hit" />`, `its DOM events are its own`},
-		"emit handler": {`<x-stepper label="x" @done="finish()" />`, `name a handler, as @done="Drop"`},
+		"no key":       {`{{range .Rows}}<Stepper label="x" />{{end}}`, `inside {{range}}: give it key=`},
+		"event on tag": {`<Stepper label="x" @click="Hit" />`, `its DOM events are its own`},
+		"emit handler": {`<Stepper label="x" @done="finish()" />`, `name a handler, as @done="Drop"`},
 	}
 	for name, c := range cases {
-		files := map[string]string{"board.html": c[0], "components/stepper.html": stepperFiles["components/stepper.html"]}
+		files := map[string]string{"board.html": `<script setup>import Stepper from "./components/stepper"</script>` + c[0], "components/stepper.html": stepperFiles["components/stepper.html"]}
 		if _, err := engineWith(t, files); err == nil || !strings.Contains(err.Error(), c[1]) {
 			t.Errorf("%s: got %v, want %s", name, err, c[1])
 		}
@@ -166,7 +166,7 @@ func TestLiveComponentErrors(t *testing.T) {
 		"bad handler": {`<div><button @click="Incc">+</button></div>`, `has no method Incc (did you mean Inc?)`},
 		"arg count":   {`<div><button @click="Add">+</button><button @click="Inc(1)">+</button></div>`, `Inc takes 0 arguments, the template passes 1`},
 	} {
-		files := map[string]string{"board.html": `<x-stepper label="x" />`, "components/stepper.html": c[0]}
+		files := map[string]string{"board.html": `<script setup>import Stepper from "./components/stepper"</script><Stepper label="x" />`, "components/stepper.html": c[0]}
 		if _, err := engineWith(t, files); err == nil || !strings.Contains(err.Error(), c[1]) {
 			t.Errorf("%s: got %v, want %s", name, err, c[1])
 		}

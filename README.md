@@ -156,14 +156,23 @@ var _ = live.Register[Button]() // optional with the live command
 ```
 
 ```html
-<x-card :title=".Title">
-  <x-button variant="primary" class="sm" @click="Add(1)">+1</x-button>
+<!-- counter.html -->
+<script setup>
+  import Card from "./components/card"
+  import Button from "./components/button"
+</script>
+
+<Card :title=".Title">
+  <Button variant="primary" class="sm" @click="Add(1)">+1</Button>
   <x-slot:footer>Updated {{.When}}</x-slot:footer>
-</x-card>
+</Card>
 ```
 
-- `Button` is `<x-button>`, and `CartItem` is `<x-cart-item>`. The template
-  is `button.html`, in any folder.
+- A template imports each component it uses, by the path of its template
+  without `.html`. `<Button>` then exists in that file only, so a file's
+  imports list what it depends on.
+- The import's name is the struct's name: `CartItem` for `cart_item.html`.
+  A component may use its own tag without importing itself.
 - Props are kebab case, so `MaxLen` is `max-len`. A plain attribute is a
   string converted to the field's type (`id="row-{{.ID}}"`). A `:`
   attribute is a template expression in the caller (`:title=".Title"`).
@@ -172,8 +181,8 @@ var _ = live.Register[Button]() // optional with the live command
 - Other attributes, such as `class` or `@click`, fall through to the
   component's root element.
 - Mistakes fail when templates load, with the file, the line and a
-  did-you-mean. That covers unknown components, props and slots, and
-  missing required props.
+  did-you-mean. That covers a tag without its import, an unused import,
+  unknown props and slots, and missing required props.
 
 More options are in [Reference → Components](#components-1).
 
@@ -200,7 +209,7 @@ func (c *CartItem) Inc(ctx context.Context) error   { c.Qty++; return nil }
 ```
 
 ```html
-{{range .Items}}<x-cart-item key="{{.ID}}" :item="." />{{end}}
+{{range .Items}}<CartItem key="{{.ID}}" :item="." />{{end}}
 ```
 
 - `Mount(ctx)` runs once, before the first render. `Update(ctx)` runs when
@@ -208,7 +217,7 @@ func (c *CartItem) Inc(ctx context.Context) error   { c.Qty++; return nil }
 - Inside `{{range}}` each instance needs a `key`. An instance whose key or
   place disappears is dropped.
 - `live.Emit(ctx, "removed", c.Item.ID)` tells the parent:
-  `<x-cart-item @removed="Remove">` calls the parent's `Remove(ctx, id int)`.
+  `<CartItem @removed="Remove">` calls the parent's `Remove(ctx, id int)`.
 
 ## Component scripts
 
@@ -229,7 +238,7 @@ for each instance when it appears; a plain `<script>` runs once per page.
 ```
 
 ```html
-{{range .Products}}<x-sparkline key="{{.ID}}" :points=".Sales" />{{end}}
+{{range .Products}}<Sparkline key="{{.ID}}" :points=".Sales" />{{end}}
 ```
 
 - Setup runs on the first load, and again for each instance an event adds.
@@ -434,7 +443,7 @@ next to its `.go` struct:
 ```text
 resources/views/live/
   counter.go    type Counter struct{ Count int }        (a page)
-  counter.html  <h1>{{.Count}}</h1> <x-data title="Hi" />
+  counter.html  <h1>{{.Count}}</h1> <Data title="Hi" />, importing ./data
   data.go       type Data struct{ live.Component; Title string }
   data.html     <p>{{.Title}}</p>
 ```
@@ -490,7 +499,8 @@ cd editors/vscode && npm install
 In VS Code, run **Developer: Install Extension from Location…** and pick
 `editors/vscode`. The extension gives you:
 
-- completion for `<x-…>` tags and their props, events, handler names and
+- completion for component tags (adding the import) and their props,
+  events, handler names and
   `{{.Fields}}`;
 - hover and go-to-definition, from the template to the Go code;
 - in `<script setup>`: the keys of `props` with their types, handler names
@@ -543,6 +553,9 @@ Other editors can run `live lsp` as an HTML language server.
   An attribute the root element can't take is an error, unless the struct
   has a `live.Attrs` field to collect it. `on*` attributes never fall
   through.
+- Imports: a page may hold a `<script setup>` of imports only. Slot
+  content uses the imports of the file it's written in. An `<x-card>` tag
+  is an error that names the import to add.
 - A page file without `{{define}}` is the template of the page it's named
   after, so `counter.html` belongs to `Counter`. Other top-level templates
   are pages too.

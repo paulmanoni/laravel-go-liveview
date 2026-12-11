@@ -13,9 +13,11 @@ import (
 	"strings"
 )
 
-// Components are Go structs with a template each, used as tags:
+// Components are Go structs with a template each, used as tags by the
+// templates that import them (see imports.go):
 //
-//	card.html     <x-card title="Orders" class="wide">…</x-card>
+//	<script setup>import Card from "./card"</script>
+//	<Card title="Orders" class="wide">…</Card>
 //
 // card.html is the template of the Card struct: beside it, in any folder,
 // or under components/.
@@ -51,11 +53,12 @@ func loadTemplates(fsys fs.FS, tracking, vite bool, funcs ...template.FuncMap) (
 	type file struct {
 		name, src, tag string
 		script         *componentScript
+		names          map[string]string // internal tag → the file's name for it
 	}
 	var files []file
 	var scripts []*componentScript
 	files2 := map[string]*componentFile{}
-	paths := map[string]string{}
+	r := &importResolver{fsys: fsys, comps: comps, paths: map[string]string{}, files: map[string]string{}, vite: vite}
 	// A template named after a component struct (data.html for Data)
 	// is that component's, wherever it sits; so is any template under
 	// components/. Other top-level templates are pages.
@@ -82,7 +85,7 @@ func loadTemplates(fsys fs.FS, tracking, vite bool, funcs ...template.FuncMap) (
 		}
 		// Folders only organize: the tag is the file's base name.
 		tag := strings.ReplaceAll(strings.TrimSuffix(path.Base(p), ".html"), "_", "-")
-		ct, ok := comps[tag]
+		_, ok := comps[tag]
 		inComponents := strings.HasPrefix(p, "components/")
 		switch {
 		case !ok && !inComponents:
@@ -91,34 +94,42 @@ func loadTemplates(fsys fs.FS, tracking, vite bool, funcs ...template.FuncMap) (
 			}
 			return nil
 		case !ok:
-			return fmt.Errorf("%s: no component struct for <x-%s>: define a struct embedding live.Component named %s and add var _ = live.Register[%s]() next to it (or build with the live command)",
-				p, tag, pascal(tag), pascal(tag))
+			return fmt.Errorf("%s: no component struct %s: define a struct embedding live.Component named %s and add var _ = live.Register[%s]() next to it (or build with the live command)",
+				p, pascal(tag), pascal(tag), pascal(tag))
 		}
-		if prev, dup := paths[tag]; dup {
-			return fmt.Errorf("%s and %s are both <x-%s>; rename one", prev, p, tag)
+		if prev, dup := r.paths[tag]; dup {
+			return fmt.Errorf("%s and %s are both the template of %s; rename one", prev, p, comps[tag].typ.Name())
 		}
-		paths[tag] = p
+		r.paths[tag], r.files[p] = p, tag
+		return nil
+	}); err != nil {
+		return nil, nil, nil, fmt.Errorf("live: %w", err)
+	}
+	tags := make([]string, 0, len(r.paths))
+	for tag := range r.paths {
+		tags = append(tags, tag)
+	}
+	sort.Strings(tags)
+	for _, tag := range tags {
+		p := r.paths[tag]
 		src, err := fs.ReadFile(fsys, p)
 		if err != nil {
-			return err
+			return nil, nil, nil, fmt.Errorf("live: %w", err)
 		}
-		text, script, err := extractScripts(p, tag, string(src), vite)
+		text, script, names, err := extractScripts(p, tag, string(src), r)
 		if err != nil {
-			return err
+			return nil, nil, nil, fmt.Errorf("live: %w", err)
 		}
 		if script != nil && script.setupSrc != "" {
 			// Read for the load-time checks; the module imports it.
 			b, err := fs.ReadFile(fsys, script.setupSrc)
 			if err != nil {
-				return fmt.Errorf("%s: <script setup src>: %s is not in the templates", p, script.setupSrc)
+				return nil, nil, nil, fmt.Errorf("live: %s: <script setup src>: %s is not in the templates", p, script.setupSrc)
 			}
 			script.setup = string(b)
 		}
-		files = append(files, file{p, text, tag, script})
-		files2[tag] = &componentFile{ct: ct}
-		return nil
-	}); err != nil {
-		return nil, nil, nil, fmt.Errorf("live: %w", err)
+		files = append(files, file{p, text, tag, script, names})
+		files2[tag] = &componentFile{ct: comps[tag]}
 	}
 	// Find each component's root element first: call sites check extra
 	// attributes against it.
@@ -153,18 +164,22 @@ func loadTemplates(fsys fs.FS, tracking, vite bool, funcs ...template.FuncMap) (
 		if err != nil {
 			return nil, nil, nil, err
 		}
-		files = append(files, file{name: p, src: string(src)})
+		text, _, names, err := extractScripts(p, "", string(src), r)
+		if err != nil {
+			return nil, nil, nil, fmt.Errorf("live: %w", err)
+		}
+		files = append(files, file{name: p, src: text, names: names})
 	}
 	sort.Slice(files, func(i, j int) bool { return files[i].name < files[j].name })
 
 	for _, f := range files {
-		if err := checkPascalTags(f.name, f.src, islands); err != nil {
+		if err := checkPascalTags(f.name, f.src, islands, r); err != nil {
 			return nil, nil, nil, fmt.Errorf("live: %w", err)
 		}
 		c := &compiler{file: f.name, comps: files2, pages: pages, islands: islands}
 		out, err := c.compile(f.src)
 		if err != nil {
-			return nil, nil, nil, fmt.Errorf("live: %w", err)
+			return nil, nil, nil, fmt.Errorf("live: %s", spellTags(err.Error(), f.names))
 		}
 		handlers[f.name] = c.handlers
 		if f.script != nil {
@@ -197,7 +212,7 @@ func loadTemplates(fsys fs.FS, tracking, vite bool, funcs ...template.FuncMap) (
 		}
 		body += c.slots.String()
 		if _, err := t.New(f.name).Parse(body); err != nil {
-			return nil, nil, nil, fmt.Errorf("live: %s: %w", f.name, err)
+			return nil, nil, nil, fmt.Errorf("live: %s: %s", f.name, spellTags(err.Error(), f.names))
 		}
 	}
 	if err := prepare(t, tracking); err != nil {

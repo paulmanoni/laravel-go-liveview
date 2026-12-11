@@ -36,8 +36,9 @@ type componentScript struct {
 	setupLine    int
 	plainLine    int
 	hasSetup     bool
-	setupSrc     string           // <script setup src="./x.js">: the file, in the templates
-	islands      []importedIsland // islands setup imports, by tag
+	setupSrc     string              // <script setup src="./x.js">: the file, in the templates
+	islands      []importedIsland    // islands setup imports, by tag
+	comps        []importedComponent // components setup imports
 }
 
 // importedIsland is an island a setup script imports: its tag exists
@@ -52,10 +53,12 @@ func (cs *componentScript) hasScript() bool { return cs != nil && (cs.hasSetup |
 
 var jsTypes = map[string]bool{"": true, "module": true, "text/javascript": true, "application/javascript": true}
 
-// extractScripts takes a component template's scripts out of src. The
-// removed text is replaced with its newlines, so later errors keep their
-// line numbers.
-func extractScripts(file, tag, src string, vite bool) (string, *componentScript, error) {
+// extractScripts takes a component template's scripts out of src, and
+// compiles its imports (see useImports). The removed text is replaced
+// with its newlines, so later errors keep their line numbers. A page (tag
+// "") gives up only its <script setup>, which holds imports.
+func extractScripts(file, tag, src string, r *importResolver) (string, *componentScript, map[string]string, error) {
+	vite, page := r.vite, tag == ""
 	cs := &componentScript{tag: tag, file: file}
 	var out strings.Builder
 	last := 0
@@ -76,11 +79,11 @@ func extractScripts(file, tag, src string, vite bool) (string, *componentScript,
 		}
 		t, err := readTag(src, i)
 		if err != nil {
-			return "", nil, fmt.Errorf("%s:%d: %v", file, line(src, i), err)
+			return "", nil, nil, fmt.Errorf("%s:%d: %v", file, line(src, i), err)
 		}
 		end := indexFold(src[t.end:], "</script")
 		if end < 0 {
-			return "", nil, fmt.Errorf("%s:%d: <script> has no </script>", file, line(src, i))
+			return "", nil, nil, fmt.Errorf("%s:%d: <script> has no </script>", file, line(src, i))
 		}
 		bodyAt := t.end
 		body := src[bodyAt : bodyAt+end]
@@ -105,6 +108,13 @@ func extractScripts(file, tag, src string, vite bool) (string, *componentScript,
 			}
 		}
 		ln := line(src, i)
+		if page && (!setup || inline) {
+			i = closeEnd - 1
+			continue
+		}
+		if page && hasSrc {
+			return "", nil, nil, fmt.Errorf("%s:%d: a page's <script setup> holds only imports, without src", file, ln)
+		}
 		if inline {
 			// Written where it stands, without the marker.
 			var attrs []string
@@ -131,16 +141,16 @@ func extractScripts(file, tag, src string, vite bool) (string, *componentScript,
 				}
 			}
 			if !strings.HasPrefix(spec, "./") && !strings.HasPrefix(spec, "../") {
-				return "", nil, fmt.Errorf("%s:%d: <script setup src=%q>: name a file beside the template, like ./%s.ts", file, ln, spec, tag)
+				return "", nil, nil, fmt.Errorf("%s:%d: <script setup src=%q>: name a file beside the template, like ./%s.ts", file, ln, spec, tag)
 			}
 			if ext := path.Ext(spec); ext != ".js" && ext != ".mjs" && !(vite && (ext == ".ts" || ext == ".mts")) {
-				return "", nil, fmt.Errorf("%s:%d: <script setup src=%q>: a .js file, or with the Vite plugin (Config.Vite) a .ts file", file, ln, spec)
+				return "", nil, nil, fmt.Errorf("%s:%d: <script setup src=%q>: a .js file, or with the Vite plugin (Config.Vite) a .ts file", file, ln, spec)
 			}
 			if strings.TrimSpace(body) != "" {
-				return "", nil, fmt.Errorf("%s:%d: <script setup src> has code inside; keep the code in %s", file, ln, spec)
+				return "", nil, nil, fmt.Errorf("%s:%d: <script setup src> has code inside; keep the code in %s", file, ln, spec)
 			}
 			if cs.hasSetup {
-				return "", nil, fmt.Errorf("%s:%d: a component has one <script setup>; merge the two", file, ln)
+				return "", nil, nil, fmt.Errorf("%s:%d: a component has one <script setup>; merge the two", file, ln)
 			}
 			cs.hasSetup, cs.setupSrc, cs.setupLine = true, path.Join(path.Dir(file), spec), 1
 			out.WriteString(src[last:i])
@@ -154,20 +164,20 @@ func extractScripts(file, tag, src string, vite bool) (string, *componentScript,
 			continue
 		}
 		if lang != "" && lang != "js" && !(vite && lang == "ts") {
-			return "", nil, fmt.Errorf("%s:%d: <script lang=%q>: component scripts are JavaScript; TypeScript needs the Vite plugin (Config.Vite)", file, ln, lang)
+			return "", nil, nil, fmt.Errorf("%s:%d: <script lang=%q>: component scripts are JavaScript; TypeScript needs the Vite plugin (Config.Vite)", file, ln, lang)
 		}
 		if k := strings.Index(body, "{{"); k >= 0 {
-			return "", nil, fmt.Errorf("%s:%d: a component's script is shared by every instance, so it can't hold template actions%s", file, line(src, bodyAt+k), actionHint(body[k:], setup))
+			return "", nil, nil, fmt.Errorf("%s:%d: a component's script is shared by every instance, so it can't hold template actions%s", file, line(src, bodyAt+k), actionHint(body[k:], setup))
 		}
 		bodyLine := line(src, bodyAt)
 		if setup {
 			if cs.hasSetup {
-				return "", nil, fmt.Errorf("%s:%d: a component has one <script setup>; merge the two", file, ln)
+				return "", nil, nil, fmt.Errorf("%s:%d: a component has one <script setup>; merge the two", file, ln)
 			}
 			cs.hasSetup, cs.setup, cs.setupLine = true, body, bodyLine
 		} else {
 			if cs.plainLine != 0 {
-				return "", nil, fmt.Errorf("%s:%d: a component has one plain <script>; merge the two", file, ln)
+				return "", nil, nil, fmt.Errorf("%s:%d: a component has one plain <script>; merge the two", file, ln)
 			}
 			cs.plain, cs.plainLine = body, bodyLine
 		}
@@ -176,69 +186,49 @@ func extractScripts(file, tag, src string, vite bool) (string, *componentScript,
 		last = closeEnd
 		i = closeEnd - 1
 	}
-	if !cs.hasSetup && cs.plainLine == 0 {
-		return src, nil, nil
+	text := src
+	if cs.hasSetup || cs.plainLine != 0 {
+		out.WriteString(src[last:])
+		text = out.String()
 	}
-	out.WriteString(src[last:])
-	text := out.String()
-	if cs.hasSetup && cs.setupSrc == "" {
-		cs.takeIslandImports()
-		if len(cs.islands) > 0 && !vite {
-			is := cs.islands[0]
-			return "", nil, fmt.Errorf("%s:%d: import %s from %q: importing an island needs the Vite plugin (Config.Vite)", file, is.line, is.name, is.spec)
-		}
-		text = cs.rewriteIslandTags(text)
+	text, names, err := cs.useImports(text, tag, r, page)
+	if err != nil {
+		return "", nil, nil, err
 	}
-	if !cs.hasScript() {
-		return text, nil, nil
+	if len(cs.islands) > 0 && !vite {
+		is := cs.islands[0]
+		return "", nil, nil, fmt.Errorf("%s:%d: import %s from %q: importing an island needs the Vite plugin (Config.Vite)", file, is.line, is.name, is.spec)
 	}
-	return text, cs, nil
-}
-
-var islandImport = regexp.MustCompile(`(?m)^[ \t]*import\s+([A-Z][\w$]*)\s+from\s*["']([^"']+\.(?:vue|jsx|tsx))["']\s*;?`)
-
-// takeIslandImports moves setup's island imports into cs.islands. A
-// setup left with no code is no setup.
-func (cs *componentScript) takeIslandImports() {
-	body := cs.setup
-	for _, m := range islandImport.FindAllStringSubmatchIndex(body, -1) {
-		spec := body[m[4]:m[5]]
-		cs.islands = append(cs.islands, importedIsland{
-			name: body[m[2]:m[3]],
-			spec: spec,
-			path: path.Join(path.Dir(cs.file), spec),
-			line: cs.setupLine + strings.Count(body[:m[0]], "\n"),
-		})
+	if page || !cs.hasScript() {
+		return text, nil, names, nil
 	}
-	cs.setup = islandImport.ReplaceAllStringFunc(body, func(s string) string { return strings.Repeat("\n", strings.Count(s, "\n")) })
-	if strings.TrimSpace(stripJSComments(cs.setup)) == "" {
-		cs.hasSetup, cs.setup = false, ""
-	}
-}
-
-// rewriteIslandTags turns <StarRating …> into <island:star-rating …>.
-func (cs *componentScript) rewriteIslandTags(src string) string {
-	for _, is := range cs.islands {
-		tag := "island:" + islandTag(is.path)
-		re := regexp.MustCompile(`(</?)` + regexp.QuoteMeta(is.name) + `([\s/>])`)
-		src = re.ReplaceAllString(src, "${1}"+tag+"${2}")
-	}
-	return src
+	return text, cs, names, nil
 }
 
 var pascalTag = regexp.MustCompile(`<([A-Z][A-Za-z0-9]*)[\s/>]`)
 
-// checkPascalTags reports a <StarRating> tag no import names.
-func checkPascalTags(file, src string, islands map[string]*islandFile) error {
+// checkPascalTags reports a <CartItem> or <StarRating> tag no import names.
+func checkPascalTags(file, src string, islands map[string]*islandFile, r *importResolver) error {
 	for _, m := range pascalTag.FindAllStringSubmatchIndex(src, -1) {
 		name := src[m[2]:m[3]]
 		lower := strings.ToLower(name)
 		if tagAttrs[lower] != nil || voidElements[lower] || strings.ToUpper(name) == name {
 			continue // <DIV>: HTML in capitals
 		}
-		hint := "; islands are imported in a component's <script setup>"
-		if f := islands[islandTag(name)]; f != nil {
+		hint := "; components and islands are imported in <script setup>"
+		if p, ok := r.paths[kebab(name)]; ok && r.comps[kebab(name)].typ.Name() == name {
+			hint = fmt.Sprintf("; add import %s from %q to <script setup>", name, relPath(path.Dir(file), strings.TrimSuffix(p, ".html")))
+		} else if f := islands[islandTag(name)]; f != nil {
 			hint = fmt.Sprintf("; add import %s from %q to <script setup>", name, relPath(path.Dir(file), f.path))
+		} else {
+			var known []string
+			for tag := range r.paths {
+				known = append(known, r.comps[tag].typ.Name())
+			}
+			sort.Strings(known)
+			if dm := didYouMean(name, known); dm != "" {
+				hint = dm
+			}
 		}
 		return fmt.Errorf("%s:%d: <%s> is not imported%s", file, line(src, m[0]), name, hint)
 	}

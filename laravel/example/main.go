@@ -18,14 +18,14 @@ import (
 //go:embed views
 var views embed.FS
 
-// Card is a stateless component: <x-card title="…">…</x-card>.
+// Card is a stateless component: <Card title="…">…</Card>.
 type Card struct {
 	live.Component
 	Title    string `live:",required"`
 	Children live.Node
 }
 
-// Tally is a live component: each <x-tally> keeps its own count and
+// Tally is a live component: each <Tally> keeps its own count and
 // tells the page when it changes.
 type Tally struct {
 	live.LiveComponent

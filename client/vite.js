@@ -108,12 +108,17 @@ const scriptId = (file, lang) => slash(file) + SCRIPT + "&lang." + (lang === "ts
 
 const scriptTag = /<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi;
 const islandImport = /^[ \t]*import\s+([A-Z][\w$]*)\s+from\s*["']([^"']+\.(?:vue|jsx|tsx))["']\s*;?/gm;
+// A component import names a template: import CartItem from "./cart_item".
+const componentImport = /(^|;)[ \t]*import\s+([A-Z][\w$]*)\s+from\s*["'](\.{1,2}\/[^"']*)["']/gm;
 const leadingImport = /^\s*import\s*(?:[\w$*{][^;'"]*?\bfrom\s*)?["']([^"']+)["']\s*;?/;
 const jsTypes = new Set(["", "module", "text/javascript", "application/javascript"]);
 
 // readComponent reads a template's scripts as the server takes them out:
 // <script setup> and a plain <script>, not src, inline or data blocks.
-export function readComponent(src) {
+// Component imports go, like island imports: the server compiles them.
+// With file, an extensionless import is a component's only if its
+// template exists.
+export function readComponent(src, file) {
   const out = { setup: null, setupSrc: null, plain: null, lang: "js", islands: [] };
   for (const m of src.matchAll(scriptTag)) {
     const attrs = m[1];
@@ -134,15 +139,21 @@ export function readComponent(src) {
       out.islands.push(spec);
       return "\n".repeat(s.split("\n").length - 1);
     });
-    if (!out.setup.replace(/\/\/.*|\/\*[\s\S]*?\*\//g, "").trim()) out.setup = null;
+    out.setup = out.setup.replace(componentImport, (s, lead, name, spec) => {
+      const ext = path.extname(spec);
+      if (ext !== "" && ext !== ".html") return s;
+      if (file && !fs.existsSync(path.resolve(path.dirname(file), ext ? spec : spec + ".html"))) return s;
+      return lead + "\n".repeat(s.split("\n").length - 1);
+    });
+    if (!out.setup.replace(/\/\/.*|\/\*[\s\S]*?\*\//g, "").replace(/;/g, "").trim()) out.setup = null;
   }
   return out;
 }
 
 // componentModule is a template's scripts as one module: setup's imports
 // first, then the plain script, then setup as the default export.
-export function componentModule(src) {
-  const c = readComponent(src);
+export function componentModule(src, file) {
+  const c = readComponent(src, file);
   let imports = "";
   let setup = c.setup || "";
   for (;;) {
@@ -177,7 +188,7 @@ export function findComponents(dir) {
         continue;
       }
       if (path.extname(e.name) !== ".html") continue;
-      const c = readComponent(fs.readFileSync(p, "utf8"));
+      const c = readComponent(fs.readFileSync(p, "utf8"), p);
       if (c.setup == null && c.setupSrc == null && c.plain == null && !c.islands.length) continue;
       out.push({
         file: p,
@@ -211,7 +222,7 @@ export default function live(options = {}) {
       const file = id.slice(0, id.indexOf("?"));
       this.addWatchFile(file);
       // An id ending in lang.ts is TypeScript to Vite, which strips it.
-      return { code: componentModule(fs.readFileSync(file, "utf8")).code, map: null };
+      return { code: componentModule(fs.readFileSync(file, "utf8"), file).code, map: null };
     },
     transform(code, id) {
       if (entry.test(id.split("?")[0])) return { code: `import ${JSON.stringify(VIRTUAL)};\n` + code, map: null };

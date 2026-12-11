@@ -1,4 +1,4 @@
-// Starts `live lsp` for HTML templates: completion of <x-…> tags and
+// Starts `live lsp` for HTML templates: completion of component tags and
 // props, hover, go-to-definition and diagnostics, read from the Go
 // structs of the workspace's module.
 const vscode = require("vscode");
