@@ -99,6 +99,35 @@ func (s *templateSet) funcs() template.FuncMap {
 			return template.HTMLAttr(`lv-scope="` + f.cid + `"`), nil
 		},
 		"xnew": s.xnew,
+		// lvBase renders the component's own template and hands it, as
+		// Children, to the component it embeds, which it returns.
+		"lvBase": func(root any, tag string) (any, error) {
+			f, err := frameOf(root)
+			if err != nil {
+				return nil, err
+			}
+			ct := s.comps[tag]
+			var buf bytes.Buffer
+			if err := executeTo(s.t, &buf, "x-"+tag+":own", root); err != nil {
+				return nil, err
+			}
+			rv := reflect.ValueOf(root).Elem()
+			bv := rv.Field(ct.baseIdx)
+			// The embedded component's props take the values of fields
+			// of the same name and type, set on the outer one.
+			for _, p := range ct.base.props {
+				bf := ct.base.typ.Field(p.index)
+				if of, ok := ct.typ.FieldByName(bf.Name); ok && len(of.Index) == 1 && of.Type == bf.Type {
+					if v := rv.Field(of.Index[0]); !v.IsZero() {
+						bv.Field(p.index).Set(v)
+					}
+				}
+			}
+			bv.Field(ct.base.slots[""]).SetString(buf.String())
+			b := bv.Addr().Interface()
+			f.r.enter(b, f.path, f.cid)
+			return b, nil
+		},
 		// lvC and lvE mark a live component's render, for its own tree.
 		"lvC": func(root any) (template.HTML, error) {
 			f, err := frameOf(root)

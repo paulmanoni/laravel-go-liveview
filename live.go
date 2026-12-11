@@ -346,13 +346,20 @@ func withScripts(doc, scripts string) string {
 }
 
 // layoutOf is the layout component name picks; "" is the one component
-// embedding Layout whose template these templates have, if any.
+// embedding Layout whose template these templates have, if any, not
+// counting a layout another one embeds.
 func layoutOf(name string, has func(tag string) bool) (*componentType, error) {
 	comps := registered()
 	var layouts, names []string
+	wrapped := map[string]bool{} // layouts another layout embeds
+	for _, c := range comps {
+		if c.base != nil {
+			wrapped[c.base.tag] = true
+		}
+	}
 	for _, c := range comps {
 		names = append(names, c.typ.Name())
-		if c.layout && has(c.tag) {
+		if c.layout && has(c.tag) && !wrapped[c.tag] {
 			layouts = append(layouts, c.typ.Name())
 		}
 	}

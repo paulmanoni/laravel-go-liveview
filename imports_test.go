@@ -231,3 +231,61 @@ func TestLayoutMarker(t *testing.T) {
 		t.Errorf("picked: %v", err)
 	}
 }
+
+// Shell is a layout of a kit: a whole document.
+type Shell struct {
+	Layout
+	Title    string `default:"Kit"`
+	Children Node
+}
+
+// SiteLayout embeds it: its own template renders, then Shell's around it,
+// as if written <Shell><Card>…</Card></Shell>.
+type SiteLayout struct {
+	Shell
+	Title    string `default:"My app"`
+	Children Node
+}
+
+var (
+	_ = Register[Shell]()
+	_ = Register[SiteLayout]()
+)
+
+func TestEmbeddedComponent(t *testing.T) {
+	fsys := fstest.MapFS{
+		"shop.html":            {Data: []byte(`<p>page</p>`)},
+		"shell.html":           {Data: []byte(`<!doctype html><html><head><title>{{.Title}}</title></head><body>{{.Children}}</body></html>`)},
+		"site_layout.html":     {Data: []byte(`<Card :title=".Title">{{.Children}}</Card><script setup>import Card from "./components/card"</script>`)},
+		"components/card.html": {Data: []byte(shopComponents["components/card.html"])},
+		// The kit's layout also works as a tag.
+		"tagged.html": {Data: []byte(`<script setup>import Shell from "./shell"</script><Shell title="T"><i>x</i></Shell>`)},
+	}
+	e, err := New(Config{Templates: fsys, Layout: "SiteLayout"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := httptest.NewRecorder()
+	if err := e.writeDocument(w, &shop{}, `<p>page</p>`); err != nil {
+		t.Fatal(err)
+	}
+	if want := `<title>My app</title><script defer src="/_live/live.js"></script></head><body><section class="card"><h2>My app</h2><p>page</p></section></body>`; !strings.Contains(w.Body.String(), want) {
+		t.Errorf("got\n%s\nwant\n%s", w.Body.String(), want)
+	}
+	w = httptest.NewRecorder()
+	if err := e.writeDocument(w, &appPage{}, `<p>page</p>`); err != nil || !strings.Contains(w.Body.String(), `<title>Pens</title>`) {
+		t.Errorf("the page's title reaches the kit's layout: %v\n%s", err, w.Body.String())
+	}
+	got, err := e.render(&taggedPage{})
+	if err != nil || !strings.Contains(got, `<title>T</title></head><body><i>x</i></body>`) {
+		t.Errorf("as a tag: %v %s", err, got)
+	}
+	// Without Config.Layout, SiteLayout is the one: Shell is inside it.
+	if e, err := New(Config{Templates: fsys}); err != nil || e.layout.typ.Name() != "SiteLayout" {
+		t.Errorf("default: %v", err)
+	}
+}
+
+type taggedPage struct{}
+
+func (taggedPage) Template() string { return "tagged" }

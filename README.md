@@ -604,6 +604,29 @@ type Layout struct {
   setup>` holds imports only.
 - The layout renders once, on the first load; events re-render the page.
 
+A component can embed another instead of `live.Component`: it renders its
+own template, then the embedded component's around it, as its
+`Children`. A kit's layout extends that way:
+
+```go
+type Layout struct {
+	kit.Layout                       // kit.Layout embeds live.Layout
+	Title      string `default:"My app"`
+	Children   live.Node
+}
+```
+
+```html
+<!-- layout.html: rendered as <kit.Layout><Card>…</Card></kit.Layout> -->
+<Card :title=".Title">{{.Children}}</Card>
+```
+
+- Fields of the same name and type as the embedded component's props
+  (`Title`) pass down to it. Its defaults apply too.
+- The embedded component's root element takes the caller's attributes.
+- A layout another layout embeds is never picked on its own. The embedded
+  component also still works as a tag: `<Shell title="…">…</Shell>`.
+
 ### Component scripts
 
 - In scope in `<script setup>`: `el` (the root element), `props`,

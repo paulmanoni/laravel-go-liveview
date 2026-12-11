@@ -25,6 +25,7 @@ type compInfo struct {
 	Live      bool
 	Props     []propInfo
 	Slots     []string // "" is the default slot (Children)
+	base      string   // an embedded struct's name, if that makes it a component
 }
 
 type propInfo struct {
@@ -66,6 +67,26 @@ func index(root string) map[string]*compInfo {
 		}
 		return nil
 	})
+	// A struct embedding a component is one too (matched by name).
+	known := map[string]bool{}
+	for _, c := range out {
+		if c.base == "" {
+			known[c.Name] = true
+		}
+	}
+	for changed := true; changed; {
+		changed = false
+		for _, c := range out {
+			if c.base != "" && known[c.base] {
+				c.base, known[c.Name], changed = "", true, true
+			}
+		}
+	}
+	for tag, c := range out {
+		if c.base != "" {
+			delete(out, tag)
+		}
+	}
 	return out
 }
 
@@ -113,9 +134,16 @@ func fileComponents(path string) []*compInfo {
 			embeds := false
 			for _, fld := range st.Fields.List {
 				if len(fld.Names) == 0 {
-					if sel, ok := fld.Type.(*ast.SelectorExpr); ok {
-						if x, ok := sel.X.(*ast.Ident); ok && x.Name == alias && (sel.Sel.Name == "Component" || sel.Sel.Name == "LiveComponent" || sel.Sel.Name == "Layout") {
-							embeds, c.Live = true, sel.Sel.Name == "LiveComponent"
+					switch e := fld.Type.(type) {
+					case *ast.SelectorExpr:
+						if x, ok := e.X.(*ast.Ident); ok && x.Name == alias && (e.Sel.Name == "Component" || e.Sel.Name == "LiveComponent" || e.Sel.Name == "Layout") {
+							embeds, c.Live = true, e.Sel.Name == "LiveComponent"
+						} else if c.base == "" {
+							c.base = e.Sel.Name
+						}
+					case *ast.Ident:
+						if c.base == "" {
+							c.base = e.Name
 						}
 					}
 					continue
@@ -167,6 +195,9 @@ func fileComponents(path string) []*compInfo {
 				}
 			}
 			if embeds {
+				c.base = ""
+			}
+			if embeds || c.base != "" {
 				out = append(out, c)
 			}
 		}
