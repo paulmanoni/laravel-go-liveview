@@ -916,24 +916,53 @@
     return out;
   }
 
-  // visit fetches another page and swaps the body in when it is a live
-  // page loading nothing this one doesn't; else it loads it in full.
+  // The layout the browser holds: the document around the page's root,
+  // as the server cut it out, so a navigate's reply can be its changes.
+  let layout = { key: "", text: null };
+
+  // fetchPage asks for u as a navigate and returns the parsed document,
+  // or null when it is not a live page.
+  async function fetchPage(u) {
+    const headers = { Accept: "application/vnd.live+json, text/html", "X-Live-Navigate": "1" };
+    if (layout.text != null) headers["X-Live-Layout"] = layout.key;
+    const res = await fetch(u.href, { headers, credentials: "same-origin" });
+    const type = res.headers.get("Content-Type") || "";
+    if (!res.ok) return null;
+    let html, next = null;
+    if (type.includes("application/vnd.live+json")) {
+      const r = await res.json();
+      const text = r.text != null ? r.text : r.ops ? applyTokens(layout.text, r.ops) : layout.text;
+      if (text == null || !text.includes("\0")) return null;
+      html = text.replace("\0", () => r.root);
+      next = { key: r.layout, text };
+    } else if (type.includes("text/html")) html = await res.text();
+    else return null;
+    const doc = new DOMParser().parseFromString(html, "text/html");
+    return { res, doc, next };
+  }
+
+  // visit fetches another page and morphs the body into it when it is a
+  // live page loading nothing this one doesn't; else it loads it in full.
+  // The layout's nodes stay (a sidebar keeps its scroll, an input its
+  // text); the live roots are swapped whole.
   async function visit(u, how) {
     progress(true);
-    let res, doc;
+    let got;
     try {
-      res = await fetch(u.href, { headers: { Accept: "text/html", "X-Live-Navigate": "1" }, credentials: "same-origin" });
-      const type = res.headers.get("Content-Type") || "";
-      if (!res.ok || !type.includes("text/html")) throw new Error("not a page");
-      doc = new DOMParser().parseFromString(await res.text(), "text/html");
+      got = await fetchPage(u);
     } catch (e) {
+      got = null;
+    }
+    if (!got) {
       progress(false);
       return location.assign(u.href);
     }
+    const { res, doc, next } = got;
     const final = new URL(res.url || u.href);
     final.hash = u.hash;
     const have = assets(document);
-    const fits = doc.querySelector("[data-lv-root]") && [...assets(doc)].every((a) => have.has(a));
+    const fresh = [...doc.querySelectorAll("[data-lv-root]")];
+    const fits = fresh.length && [...assets(doc)].every((a) => have.has(a));
     if (!fits || final.origin !== location.origin) {
       progress(false);
       return location.assign(final.href);
@@ -944,15 +973,25 @@
       r.lvStop();
     }
     document.title = doc.title;
-    document.body.replaceWith(document.adoptNode(doc.body));
-    // Parsed scripts don't run: run the body's, but not twice a file.
+    // Roots swap whole: each becomes a slot while the layout morphs.
+    const slot = () => document.createElement("lv-slot");
+    for (const r of document.querySelectorAll("[data-lv-root]")) r.replaceWith(slot());
+    for (const r of fresh) r.replaceWith(doc.createElement("lv-slot"));
+    const kept = new Set(document.body.querySelectorAll("script"));
+    morph(document.body, document.adoptNode(doc.body), { lvIslands: new Map(), lvKeepValues: true });
+    const slots = [...document.querySelectorAll("lv-slot")];
+    slots.forEach((s, i) => (fresh[i] ? s.replaceWith(document.adoptNode(fresh[i])) : s.remove()));
+    for (const r of fresh.slice(slots.length)) document.body.appendChild(document.adoptNode(r));
+    // Parsed scripts don't run: run the new ones, but not twice a file.
     for (const old of document.body.querySelectorAll("script")) {
+      if (kept.has(old)) continue;
       if (old.src && have.has(new URL(old.getAttribute("src"), location.href).href)) continue;
       const el = document.createElement("script");
       for (const a of old.attributes) el.setAttribute(a.name, a.value);
       el.textContent = old.textContent;
       old.replaceWith(el);
     }
+    layout = next || { key: "", text: null };
     here = final.href;
     if (!how.pop) {
       if (how.replace) history.replaceState({ lv: true }, "", final.href);
@@ -1026,7 +1065,7 @@
       return;
     }
     const focused = from === document.activeElement;
-    if ((from.tagName === "INPUT" || from.tagName === "TEXTAREA" || from.tagName === "SELECT") && !focused) {
+    if ((from.tagName === "INPUT" || from.tagName === "TEXTAREA" || from.tagName === "SELECT") && !focused && !root.lvKeepValues) {
       if (from.type === "checkbox" || from.type === "radio") from.checked = to.hasAttribute("checked");
       else from.value = to.getAttribute("value") ?? to.value ?? "";
     }
