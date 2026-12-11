@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"path"
 	"reflect"
+	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -167,10 +168,21 @@ func loadTemplates(fsys fs.FS, tracking, vite bool, funcs ...template.FuncMap) (
 		files[i].src, cf.rootTag = src, root
 	}
 
+	structs := map[string]map[string]bool{} // folder → its Go structs, lowercased
 	for _, p := range pages {
 		src, err := fs.ReadFile(fsys, p)
 		if err != nil {
 			return nil, nil, nil, nil, err
+		}
+		// Beside Go files, a page is the template of one of their
+		// structs (counter.html of Counter); another .html there is not
+		// live's, unless it defines templates, as a layout does.
+		dir := path.Dir(p)
+		if structs[dir] == nil {
+			structs[dir] = goStructs(fsys, dir)
+		}
+		if st := structs[dir]; len(st) > 0 && !st[strings.ReplaceAll(pageName(p), "_", "")] && !strings.Contains(string(src), "{{define") {
+			continue
 		}
 		text, _, names, err := extractScripts(p, "", string(src), r)
 		if err != nil {
@@ -255,6 +267,28 @@ func loadTemplates(fsys fs.FS, tracking, vite bool, funcs ...template.FuncMap) (
 	}
 	set.t = t
 	return t, handlers, scripts, broken, nil
+}
+
+var goStruct = regexp.MustCompile(`(?m)^type\s+([A-Za-z_]\w*)\s+struct\b|^\s+([A-Za-z_]\w*)\s+struct\s*\{`)
+
+// goStructs is the lowercased names of the structs the Go files in dir
+// declare; empty when it has none (as in an embedded tree of templates).
+func goStructs(fsys fs.FS, dir string) map[string]bool {
+	out := map[string]bool{}
+	entries, _ := fs.ReadDir(fsys, dir)
+	for _, e := range entries {
+		if e.IsDir() || path.Ext(e.Name()) != ".go" || strings.HasSuffix(e.Name(), "_test.go") {
+			continue
+		}
+		b, err := fs.ReadFile(fsys, path.Join(dir, e.Name()))
+		if err != nil {
+			continue
+		}
+		for _, m := range goStruct.FindAllStringSubmatch(string(b), -1) {
+			out[strings.ToLower(m[1]+m[2])] = true
+		}
+	}
+	return out
 }
 
 // pageName is a page's template name: live/counter.html is counter.

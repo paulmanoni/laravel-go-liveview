@@ -129,3 +129,24 @@ func TestViewsRoot(t *testing.T) {
 type appPage struct{}
 
 func (appPage) Template() string { return "app" }
+
+// Beside Go files, only the .html of a struct (or one defining
+// templates, like a layout) is a page.
+func TestPagesBesideStructs(t *testing.T) {
+	fsys := fstest.MapFS{
+		"live/order_edit.go":   {Data: []byte("package live\n\ntype OrderEdit struct {\n\tID int\n}\n")},
+		"live/order_edit.html": {Data: []byte(`<p>{{.ID}}</p>`)},
+		"live/layout.html":     {Data: []byte(`{{define "layout"}}<main>{{.Content}}</main>{{end}}`)},
+		"live/notes.html":      {Data: []byte(`{{someoneElsesFunc}} <x-card>`)},
+	}
+	e, err := New(Config{Templates: fsys, Layout: "layout"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(e.broken) != 0 {
+		t.Errorf("notes.html is no page: %v", e.broken)
+	}
+	if _, ok := e.handlers["order_edit.html"]; !ok {
+		t.Errorf("order_edit.html is OrderEdit's page")
+	}
+}
