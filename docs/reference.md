@@ -527,7 +527,8 @@ It doesn't run again when a dropped connection rejoins.
   does; other views are left alone. Elsewhere, a template that fails to
   load and imports no component (like an Inertia `app.html`) is skipped,
   and routing it as a live page reports its error at startup.
-- Imports: a page may hold a `<script setup>` of imports only. With the
+- Imports: a page may hold a `<script setup>` of imports only, of
+  components and (with the Vite plugin) islands. With the
   Vite plugin, an `@/` path that is no template is left to Vite's alias. Slot
   content uses the imports of the file it's written in. An `<x-card>` tag
   is an error that names the import to add.
