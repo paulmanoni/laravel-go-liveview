@@ -19,7 +19,7 @@ import (
 // Component scripts. A component's template may end with two scripts:
 //
 //	<script setup> … </script>   runs for each instance when it appears,
-//	                              with el, props, onUpdate, onDestroy,
+//	                              with el, props, onMount, onUpdate, onDestroy,
 //	                              onDisconnect, onReconnect and push in scope
 //	<script> … </script>         runs once per page, the first time the
 //	                              page shows the component
@@ -383,8 +383,8 @@ var (
 )
 
 var vueHooks = map[string]string{
-	"onMounted":       "setup itself runs when the instance appears; write the code at the top level of <script setup>",
-	"onBeforeMount":   "setup itself runs when the instance appears; write the code at the top level of <script setup>",
+	"onMounted":       "did you mean onMount?",
+	"onBeforeMount":   "setup itself runs before the instance is shown; write the code at the top level of <script setup>",
 	"onUpdated":       "did you mean onUpdate?",
 	"onBeforeUpdate":  "did you mean onUpdate? It runs after the patch",
 	"onUnmounted":     "did you mean onDestroy?",
@@ -519,7 +519,7 @@ func bundleScripts(prefix string, fsys fs.FS, scripts []*componentScript) (*scri
 		case cs.setupSrc != "":
 			m.WriteString("export { default } from " + strconv.Quote(relPath(path.Dir(cs.file), cs.setupSrc)) + ";\n")
 		case cs.hasSetup:
-			m.WriteString("export default ({ el, props, onUpdate, onDestroy, onDisconnect, onReconnect, push }) => {" + setup + "};\n")
+			m.WriteString("export default ({ el, props, onMount, onUpdate, onDestroy, onDisconnect, onReconnect, push }) => {" + setup + "};\n")
 		default:
 			m.WriteString("export default null;\n")
 		}

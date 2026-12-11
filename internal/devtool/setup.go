@@ -89,15 +89,31 @@ func arrayOf(t string) string {
 	return t + "[]"
 }
 
-// setupScope is what a <script setup> has in scope.
-var setupScope = []struct{ name, detail, doc string }{
-	{"el", "the component's root element", "The element its attributes fall through to."},
-	{"props", "the component's props", "The Go props as JSON, kept current: read them inside onUpdate after a patch."},
-	{"onUpdate", "onUpdate(fn)", "fn runs after a patch changes this instance: its props or anything inside it."},
-	{"onDestroy", "onDestroy(fn)", "fn runs when a patch removes this instance."},
-	{"onDisconnect", "onDisconnect(fn)", "fn runs when the page's socket drops."},
-	{"onReconnect", "onReconnect(fn)", "fn runs when the page's socket joins again."},
-	{"push", "push(event, args)", "Sends an event, like @click: push(\"Select\", { id })."},
+// setupScope is what a <script setup> has in scope, with an example of
+// each for hover and completion.
+var setupScope = []struct{ name, detail, doc, example string }{
+	{"el", "el: HTMLElement", "The component's root element, the one its attributes fall through to.",
+		"el.addEventListener(\"click\", () => el.classList.toggle(\"open\"));"},
+	{"props", "props", "The component's Go props as JSON, kept current: read them again inside onUpdate after a patch. Points is props.points, or the field's json name.",
+		"const chart = draw(el, props.points);\nonUpdate(() => chart.redraw(props.points));"},
+	{"onMount", "onMount(fn)", "fn runs once the instance is in the page and setup is done. A function it returns runs when the instance is removed.",
+		"onMount(() => {\n  const id = setInterval(() => tick(el), 1000);\n  return () => clearInterval(id); // on destroy\n});"},
+	{"onUpdate", "onUpdate(fn)", "fn runs after a patch changes this instance: its props or anything inside it.",
+		"onUpdate(() => {\n  chart.redraw(props.points);\n});"},
+	{"onDestroy", "onDestroy(fn)", "fn runs when a patch removes this instance.",
+		"const chart = draw(el, props.points);\nonDestroy(() => chart.dispose());"},
+	{"onDisconnect", "onDisconnect(fn)", "fn runs when the page's socket drops.",
+		"onDisconnect(() => el.classList.add(\"offline\"));"},
+	{"onReconnect", "onReconnect(fn)", "fn runs when the page's socket joins again.",
+		"onReconnect(() => el.classList.remove(\"offline\"));"},
+	{"push", "push(event, args)", "Sends an event to the server, like @click: the handler gets args as its struct argument.",
+		"el.addEventListener(\"change\", (e) => push(\"Select\", { id: e.target.value }));"},
+}
+
+// scopeDoc is the markdown of a setup name: what it is and an example.
+func scopeDoc(i int) string {
+	v := setupScope[i]
+	return "```ts\n" + v.detail + "\n```\n" + v.doc + "\n\n```js\n" + v.example + "\n```"
 }
 
 // setupRange is the body of the file's <script setup>, if any.
@@ -163,8 +179,9 @@ func (s *lsp) setupCompletion(uri, text string, off int) ([]map[string]any, bool
 	case strings.HasSuffix(before, "."):
 		return nil, false // a member of something else: the editor's own
 	}
-	for _, v := range setupScope {
-		items = append(items, map[string]any{"label": v.name, "kind": 6, "detail": v.detail, "documentation": v.doc})
+	for i, v := range setupScope {
+		items = append(items, map[string]any{"label": v.name, "kind": 6, "detail": v.detail,
+			"documentation": map[string]any{"kind": "markdown", "value": scopeDoc(i)}})
 	}
 	return items, true
 }
@@ -177,11 +194,26 @@ func propDoc(c *compInfo, p propInfo) string {
 	return d
 }
 
-// setupHover describes props.key under the cursor.
+// setupHover describes props.key, or a name setup has in scope, under the
+// cursor.
 func (s *lsp) setupHover(uri, text string, off int) (string, int, int, bool) {
 	from, to, ok := setupRange(text)
 	if !ok || off < from || off > to {
 		return "", 0, 0, false
+	}
+	at, end := off, off
+	for at > from && isIdentByte(text[at-1]) {
+		at--
+	}
+	for end < to && isIdentByte(text[end]) {
+		end++
+	}
+	if at == from || text[at-1] != '.' {
+		for i, v := range setupScope {
+			if text[at:end] == v.name {
+				return scopeDoc(i), at, end, true
+			}
+		}
 	}
 	c := s.fileComponent(uri)
 	if c == nil {
@@ -327,6 +359,8 @@ export interface SetupContext<P, E extends Element = HTMLElement, Ev extends str
   el: E;
   /** The component's props, kept current: read them inside onUpdate after a patch. */
   props: P;
+  /** fn runs once the instance is in the page; a function it returns runs on destroy. */
+  onMount(fn: () => void | (() => void)): void;
   /** fn runs after a patch changes this instance: its props or anything inside it. */
   onUpdate(fn: () => void): void;
   /** fn runs when a patch removes this instance. */

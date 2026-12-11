@@ -102,7 +102,7 @@ func TestComponentScripts(t *testing.T) {
 	for _, want := range []string{
 		"import { draw } from \"/_live/f/lib/draw.js\";\nimport \"/_live/f/lib/side.js\";\n",
 		"const shared = 1;",
-		"export default ({ el, props, onUpdate, onDestroy, onDisconnect, onReconnect, push }) => {",
+		"export default ({ el, props, onMount, onUpdate, onDestroy, onDisconnect, onReconnect, push }) => {",
 		"onDestroy(() => chart.dispose());",
 	} {
 		if !strings.Contains(mod, want) {
@@ -127,7 +127,7 @@ func TestComponentScriptErrors(t *testing.T) {
 		`<i></i><script setup>draw(el, {{.Points}})</script>`:            `sparkline.html:1: a component's script is shared by every instance, so it can't hold template actions; read .Points as props.points`,
 		`<i></i><script>const p = {{json .Points}}</script>`:             `read server values from props in <script setup>`,
 		"<i></i>\n<script setup>\n\nprops.point</script>":                `sparkline.html:4: props.point: Sparkline has no prop point (did you mean points?)`,
-		`<i></i><script setup>onMounted(() => {})</script>`:              `onMounted: setup itself runs when the instance appears`,
+		`<i></i><script setup>onMounted(() => {})</script>`:              `onMounted: did you mean onMount?`,
 		`<i></i><script setup>onUpdated(() => {})</script>`:              `onUpdated: did you mean onUpdate?`,
 		`<i></i><script setup></script><script setup></script>`:          `a component has one <script setup>`,
 		`<i></i><b></b><script setup>el</script>`:                        `a component's <script setup> loads with its root element, and the template has several`,
