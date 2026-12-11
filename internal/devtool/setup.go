@@ -147,6 +147,9 @@ func (s *lsp) setupCompletion(uri, text string, off int) ([]map[string]any, bool
 	if !ok || off < from || off > to {
 		return nil, false
 	}
+	if items, ok := s.importPathCompletion(uri, text, from, off); ok {
+		return items, true
+	}
 	c := s.fileComponent(uri)
 	items := []map[string]any{}
 	i := off

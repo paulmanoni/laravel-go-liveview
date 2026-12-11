@@ -122,3 +122,37 @@ func TestWriteTypes(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+func TestImportPathCompletion(t *testing.T) {
+	root, dir := setupModule(t)
+	os.MkdirAll(filepath.Join(dir, "components", "data"), 0o755)
+	os.WriteFile(filepath.Join(dir, "components", "data", "table.html"), []byte("<table></table>\n"), 0o644)
+	os.WriteFile(filepath.Join(dir, "chart.vue"), []byte("<template></template>\n"), 0o644)
+	c := start(t, root)
+	uri := pathURI(filepath.Join(dir, "sparkline.html"))
+	text := "<canvas></canvas>\n<script setup>\n  import A from \"\n  import B from \"./\n  import C from '@/components/\n  import D from \"@/components/data/t\n</script>\n"
+	c.notify("textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": uri, "languageId": "html", "version": 1, "text": text}})
+	at := func(line, ch int) string {
+		return string(c.call("textDocument/completion", map[string]any{"textDocument": map[string]any{"uri": uri}, "position": position{line, ch}}, nil))
+	}
+	if got := at(2, 17); !strings.Contains(got, `"label":"./"`) || !strings.Contains(got, `"label":"@/"`) || strings.Contains(got, "onMount") {
+		t.Errorf("prefixes: %s", got)
+	}
+	got := at(3, 19)
+	for _, want := range []string{`"label":"components/"`, `"label":"picker"`, `"label":"chart.vue"`} {
+		if !strings.Contains(got, want) {
+			t.Errorf("./ lacks %s: %s", want, got)
+		}
+	}
+	if strings.Contains(got, `"label":"sparkline"`) || strings.Contains(got, `sparkline.go`) {
+		t.Errorf("./ offers itself or a .go file: %s", got)
+	}
+	if got := at(4, 30); !strings.Contains(got, `"label":"data/"`) {
+		t.Errorf("@/components/: %s", got)
+	}
+	if got := at(5, 36); !strings.Contains(got, `"label":"table"`) || !strings.Contains(got, `"character":35`) {
+		t.Errorf("@/components/data/t: %s", got)
+	}
+	c.call("shutdown", nil, nil)
+	c.notify("exit", nil)
+}

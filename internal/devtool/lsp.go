@@ -127,7 +127,7 @@ func (s *lsp) handle(method string, params json.RawMessage) (any, error) {
 		return map[string]any{
 			"capabilities": map[string]any{
 				"textDocumentSync":      1, // full
-				"completionProvider":    map[string]any{"triggerCharacters": []string{"<", "-", " ", ":", "@", "\"", ".", "("}},
+				"completionProvider":    map[string]any{"triggerCharacters": []string{"<", "-", " ", ":", "@", "\"", "'", ".", "(", "/"}},
 				"hoverProvider":         true,
 				"definitionProvider":    true,
 				"inlayHintProvider":     true,
