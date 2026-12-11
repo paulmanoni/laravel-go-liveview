@@ -189,21 +189,16 @@ func stripMarkers(s string) string {
 // (a nested frame), a *tblock (a block's items) or a tref (a live
 // component, whose tree is kept by its id).
 type tframe struct {
-	s   []string
-	d   []any
-	key string // statics identity, cached
+	s    []string
+	d    []any
+	sid  int    // statics id + 1, once looked up
+	ikey string // item key, once read
+	ikd  bool   // ikey was read
 }
 
 type tblock struct{ items []*tframe }
 
 type tref string
-
-func (f *tframe) skey() string {
-	if f.key == "" {
-		f.key = "\x01" + strings.Join(f.s, "\x00")
-	}
-	return f.key
-}
 
 // parseTree reads a marked render into the tree of its root and the
 // trees of the live components it rendered (by id, in render order).

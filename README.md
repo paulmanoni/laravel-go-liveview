@@ -290,6 +290,9 @@ page. It renders in the browser; the server sends its props.
   event in one re-sends nothing of the others.
 - Give list items an `id` (or `key`) on their first element: a reordered
   list then moves its items instead of re-sending them.
+- The server keeps no rendered HTML: what the browser holds is kept as
+  hashes, and the static markup once per process. A joined 1,000-row table
+  costs about 140 KB per tab, the rows' own 44 KB included.
 - The browser morphs only the components whose trees changed. Don't change
   the DOM inside a live page from other JavaScript, except under an
   element marked `lv-ignore`.

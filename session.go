@@ -19,10 +19,9 @@ type Session struct {
 	id   string
 	page any
 
-	mu    sync.Mutex
-	trees map[string]*tframe // each instance's last render tree; the page is c0
-	sh    *shadow            // what the browser holds
-	js    []Command
+	mu sync.Mutex
+	sh *shadow // what the browser holds
+	js []Command
 
 	emits []emitted
 	comps map[string]*liveEntry // live components by identity path
@@ -55,7 +54,7 @@ func newSession(e *Engine, page any) (*Session, error) {
 	if reflect.TypeOf(page).Kind() != reflect.Pointer {
 		return nil, fmt.Errorf("page %T must be a pointer", page)
 	}
-	return &Session{e: e, id: newID(), page: page, comps: map[string]*liveEntry{}, byCID: map[string]string{}, trees: map[string]*tframe{}, sh: newShadow()}, nil
+	return &Session{e: e, id: newID(), page: page, comps: map[string]*liveEntry{}, byCID: map[string]string{}, sh: newShadow(&e.statics)}, nil
 }
 
 // ID is the session's id, written into the page's root element.
@@ -71,56 +70,30 @@ func (s *Session) renderRoot(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	s.setPage(out)
-	return s.wrap(s.html()), nil
+	return s.wrap(stripMarkers(out)), nil
 }
 
-// setPage takes a page render's trees, and returns them in render order.
-func (s *Session) setPage(out string) (map[string]*tframe, []string) {
+// pageTrees are a page render's trees, in render order.
+func pageTrees(out string) (map[string]*tframe, []string) {
 	root, insts, order := parseTree(out)
 	insts["c0"] = root
-	order = append([]string{"c0"}, order...)
-	s.trees = insts
-	return insts, order
+	return insts, append([]string{"c0"}, order...)
 }
 
-// setComponent takes a live component's render trees.
-func (s *Session) setComponent(out string) (map[string]*tframe, []string) {
+// componentTrees are a live component render's trees, in render order.
+func componentTrees(out string) (map[string]*tframe, []string) {
 	_, insts, order := parseTree(out)
-	for id, t := range insts {
-		s.trees[id] = t
-	}
-	// Drop instances the page no longer reaches.
-	reach := map[string]bool{"c0": true}
-	var walk func(n any)
-	walk = func(n any) {
-		switch n := n.(type) {
-		case *tframe:
-			for _, d := range n.d {
-				walk(d)
-			}
-		case *tblock:
-			for _, it := range n.items {
-				walk(it)
-			}
-		case tref:
-			if !reach[string(n)] {
-				reach[string(n)] = true
-				walk(s.trees[string(n)])
-			}
-		}
-	}
-	walk(s.trees["c0"])
-	for id := range s.trees {
-		if !reach[id] {
-			delete(s.trees, id)
-		}
-	}
 	return insts, order
 }
 
-// html is the page's HTML as the session last rendered it.
-func (s *Session) html() string { return htmlOf(s.trees["c0"], s.trees) }
+// html is the page's HTML, rendered again: the session keeps no HTML.
+func (s *Session) html() string {
+	out, err := s.e.renderPage(context.Background(), s, s.page)
+	if err != nil {
+		return "live: " + err.Error()
+	}
+	return stripMarkers(out)
+}
 
 // send is what changed for the browser in the trees of a render.
 func (s *Session) send(insts map[string]*tframe, order []string) []TreeEntry {
@@ -219,13 +192,13 @@ func (s *Session) ComponentEvent(ctx context.Context, cid, name string, args map
 		if err != nil {
 			return Patch{Error: s.e.errorText(err), JS: s.js}
 		}
-		return Patch{Trees: s.send(s.setComponent(out)), JS: s.js}
+		return Patch{Trees: s.send(componentTrees(out)), JS: s.js}
 	}
 	out, err := s.e.renderPage(ctx, s, s.page)
 	if err != nil {
 		return Patch{Error: s.e.errorText(err), JS: s.js}
 	}
-	return Patch{Trees: s.send(s.setPage(out)), JS: s.js}
+	return Patch{Trees: s.send(pageTrees(out)), JS: s.js}
 }
 
 // renderComponent renders one live component again.
@@ -280,34 +253,18 @@ func (s *Session) drop(path string, seen map[string]bool) {
 }
 
 // Render returns every instance's whole tree, for a browser that joins
-// (or joins again): what it was sent before is forgotten.
+// (or joins again): what it was sent before is forgotten. The page is
+// rendered again, since the session keeps no rendered trees.
 func (s *Session) Render() Patch {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.sh = newShadow()
-	order := []string{"c0"}
-	seen := map[string]bool{"c0": true}
-	var walk func(n any)
-	walk = func(n any) {
-		switch n := n.(type) {
-		case *tframe:
-			for _, d := range n.d {
-				walk(d)
-			}
-		case *tblock:
-			for _, it := range n.items {
-				walk(it)
-			}
-		case tref:
-			if !seen[string(n)] {
-				seen[string(n)] = true
-				order = append(order, string(n))
-				walk(s.trees[string(n)])
-			}
-		}
+	s.sh = newShadow(&s.e.statics)
+	out, err := s.e.renderPage(context.WithValue(context.Background(), sessionKey{}, s), s, s.page)
+	if err != nil {
+		return Patch{Error: s.e.errorText(err)}
 	}
-	walk(s.trees["c0"])
-	return Patch{Trees: s.sh.entries(s.trees, order)}
+	insts, order := pageTrees(out)
+	return Patch{Trees: s.sh.entries(insts, order)}
 }
 
 var (
