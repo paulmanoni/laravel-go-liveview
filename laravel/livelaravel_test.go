@@ -189,9 +189,10 @@ func TestHTTPTransport(t *testing.T) {
 	if r[0]["error"] != nil || !strings.Contains(fmt.Sprint(r[0]["trees"]), "2") {
 		t.Fatalf("event: %v", r)
 	}
-	r = post(`{"t":"patch","ref":2,"url":"/orders/42?tab=items"}`)
-	if r[0]["url"] != "/orders/42?tab=items" || r[0]["error"] != nil {
-		t.Fatalf("patch: %v", r)
+	// Order has no HandleParams, so even its own path loads anew,
+	// through the route's middleware.
+	if r = post(`{"t":"patch","ref":2,"url":"/orders/42?tab=items"}`); !strings.Contains(fmt.Sprint(r[0]["js"]), "visit") {
+		t.Fatalf("patch without HandleParams: %v", r)
 	}
 	if r = post(`{"t":"patch","ref":3,"url":"/orders/43"}`); !strings.Contains(fmt.Sprint(r[0]["js"]), "visit") {
 		t.Fatalf("patch to another order: %v", r)

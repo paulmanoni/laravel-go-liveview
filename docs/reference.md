@@ -528,9 +528,10 @@ as the layout's `<body>`, and moving between pages needs no page load:
 func (p *Users) HandleParams(u *url.URL) { p.Page, _ = strconv.Atoi(u.Query().Get("page")) }
 ```
 
-- **Patch:** an address with the page's path keeps the page and its
-  state. `HandleParams` runs (`Mount` again if there is none), and only
-  what changed is sent. The address changes once the reply is applied.
+- **Patch:** on a page with `HandleParams`, an address with the page's
+  path keeps the page and its state. `HandleParams` runs, and only what
+  changed is sent; the route's middleware doesn't run again. The address
+  changes once the reply is applied. A page without it is navigated to.
 - **Navigate:** another live page that loads no script or style this one
   lacks is fetched and its body swapped in; its route's middleware runs as
   on any request. Anything else is a full load.

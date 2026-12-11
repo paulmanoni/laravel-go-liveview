@@ -237,8 +237,8 @@ func (e *Engine) servePoll(w http.ResponseWriter, r *http.Request) {
 }
 
 // patchTo moves the page to u, an address of the same route: the page
-// stays, its HandleParams runs (Mount again if it has none) and what
-// changed goes back. An address of another route answers with a
+// stays, its HandleParams runs and what changed goes back. An address
+// of another route, or a page without HandleParams, answers with a
 // command to navigate there instead.
 func (s *Session) patchTo(ctx context.Context, raw string) Patch {
 	s.mu.Lock()
@@ -257,11 +257,12 @@ func (s *Session) patchTo(ctx context.Context, raw string) Patch {
 	req.URL = u
 	req.RequestURI = u.RequestURI()
 	pv := reflect.ValueOf(s.page)
-	hook := "HandleParams"
-	if !pv.MethodByName(hook).IsValid() {
-		hook = "Mount"
+	if !pv.MethodByName("HandleParams").IsValid() {
+		// Mount may need what the route's middleware loads, which a
+		// patch doesn't run: without HandleParams, load the page anew.
+		return Patch{JS: []Command{{Op: "visit", Arg: raw}}}
 	}
-	if err := callHook(pv, hook, ctx, req); err != nil {
+	if err := callHook(pv, "HandleParams", ctx, req); err != nil {
 		return Patch{Error: s.e.errorText(err), JS: s.js}
 	}
 	s.req = req.Clone(context.Background())
@@ -283,8 +284,8 @@ func (e *Engine) sameRoute(a, b *url.URL) bool {
 
 // PushPatch moves the page whose event handler is running to u, an
 // address of the same route: the browser's address changes and the
-// page's HandleParams runs (Mount if it has none), without a new page
-// load. An address of another route is a PushNavigate.
+// page's HandleParams runs, without a new page load. An address of
+// another route, or a page without HandleParams, is a PushNavigate.
 func PushPatch(ctx context.Context, u string) {
 	Push(ctx, Command{Op: "patch", Arg: u})
 }
