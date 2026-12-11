@@ -78,7 +78,7 @@ type Config struct {
 
 	// NoTracking renders every part of a page on each event. By default
 	// a part whose values haven't changed since the browser got it is
-	// skipped (see the README).
+	// skipped (see docs/reference.md).
 	NoTracking bool
 
 	// Vite says the app's Vite build includes the laravel-go-liveview
