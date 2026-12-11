@@ -72,6 +72,15 @@ func TestSetupInTheEditor(t *testing.T) {
 	if !strings.Contains(string(res), "(prop) points: number[]") || !strings.Contains(string(res), "Sparkline.Points []float64") {
 		t.Errorf("hover: %s", res)
 	}
+	// Hover on a name in scope shows how to use it.
+	res = c.call("textDocument/hover", map[string]any{"textDocument": map[string]any{"uri": uri}, "position": position{2, 8}}, nil)
+	if !strings.Contains(string(res), "The component's root element") || !strings.Contains(string(res), "el.addEventListener") {
+		t.Errorf("hover on el: %s", res)
+	}
+	res = c.call("textDocument/completion", map[string]any{"textDocument": map[string]any{"uri": uri}, "position": position{4, 4}}, nil)
+	if !strings.Contains(string(res), `"label":"onMount"`) || !strings.Contains(string(res), `return () =\u003e clearInterval(id)`) {
+		t.Errorf("onMount completion with an example: %s", res)
+	}
 
 	puri := pathURI(filepath.Join(dir, "picker.html"))
 	ptext := "<div attrs></div>\n<script setup>\n  push(\"\n</script>\n"

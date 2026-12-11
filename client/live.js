@@ -536,7 +536,7 @@
       const tag = el.getAttribute("data-lv-setup");
       const load = loaders.get(tag);
       if (!load) continue;
-      const inst = { props: {}, update: [], destroy: [], disconnect: [], reconnect: [], ready: false };
+      const inst = { props: {}, mount: [], update: [], destroy: [], disconnect: [], reconnect: [], ready: false };
       root.lvSetups.set(el, inst);
       // What the server rendered, so a patch leaves what the script set.
       el.lvServerAttrs = new Map([...el.attributes].map((a) => [a.name, a.value]));
@@ -551,6 +551,7 @@
         setup({
           el,
           props: inst.props,
+          onMount: on("mount"),
           onUpdate: on("update"),
           onDestroy: on("destroy"),
           onDisconnect: on("disconnect"),
@@ -558,6 +559,16 @@
           push: (name, args) => root.lvSend({ t: "event", c: scope(root, el), name, args: args || {} }),
         });
         inst.ready = true;
+        // onMount runs once setup is done; a function it returns runs
+        // on destroy.
+        for (const fn of inst.mount) {
+          try {
+            const undo = fn();
+            if (typeof undo === "function") inst.destroy.push(undo);
+          } catch (e) {
+            console.error("live: onMount:", e);
+          }
+        }
       }).catch((e) => console.error("live: the script of component " + tag + ":", e));
     }
   }

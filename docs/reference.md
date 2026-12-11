@@ -577,7 +577,8 @@ type Layout struct {
 ## Component script rules
 
 - In scope in `<script setup>`: `el` (the root element), `props`,
-  `onUpdate(fn)`, `onDestroy(fn)`, `onDisconnect(fn)`, `onReconnect(fn)`
+  `onMount(fn)` (a function it returns runs on destroy), `onUpdate(fn)`,
+  `onDestroy(fn)`, `onDisconnect(fn)`, `onReconnect(fn)`
   and `push(event, args)`. Variables belong to the instance.
 - Setup needs one root element, the one attributes fall through to.
 - Imports at the top of setup are hoisted into the module. Without Vite,
