@@ -42,8 +42,12 @@ type componentFile struct {
 // (<name>.html anywhere) and pages (the other *.html, in any folder but a
 // components one, named by their base name), compiles component tags
 // and @event attributes, and parses the result.
-func loadTemplates(fsys fs.FS, tracking, vite bool, funcs ...template.FuncMap) (*template.Template, map[string][]handlerUse, []*componentScript, error) {
+func loadTemplates(fsys fs.FS, tracking, vite bool, funcs ...template.FuncMap) (*template.Template, map[string][]handlerUse, []*componentScript, map[string]error, error) {
 	handlers := map[string][]handlerUse{}
+	// A page that doesn't load and imports nothing is kept out, with its
+	// error: the folder may hold another package's views. Using it as a
+	// page (Engine.Page) reports it.
+	broken := map[string]error{}
 	comps := registered()
 	set := &templateSet{comps: comps}
 	t := template.New("").Funcs(builtinFuncs).Funcs(skipFuncs).Funcs(set.funcs())
@@ -107,7 +111,7 @@ func loadTemplates(fsys fs.FS, tracking, vite bool, funcs ...template.FuncMap) (
 		r.paths[tag], r.files[p] = p, tag
 		return nil
 	}); err != nil {
-		return nil, nil, nil, fmt.Errorf("live: %w", err)
+		return nil, nil, nil, nil, fmt.Errorf("live: %w", err)
 	}
 	tags := make([]string, 0, len(r.paths))
 	for tag := range r.paths {
@@ -118,17 +122,17 @@ func loadTemplates(fsys fs.FS, tracking, vite bool, funcs ...template.FuncMap) (
 		p := r.paths[tag]
 		src, err := fs.ReadFile(fsys, p)
 		if err != nil {
-			return nil, nil, nil, fmt.Errorf("live: %w", err)
+			return nil, nil, nil, nil, fmt.Errorf("live: %w", err)
 		}
 		text, script, names, err := extractScripts(p, tag, string(src), r)
 		if err != nil {
-			return nil, nil, nil, fmt.Errorf("live: %w", err)
+			return nil, nil, nil, nil, fmt.Errorf("live: %w", err)
 		}
 		if script != nil && script.setupSrc != "" {
 			// Read for the load-time checks; the module imports it.
 			b, err := fs.ReadFile(fsys, script.setupSrc)
 			if err != nil {
-				return nil, nil, nil, fmt.Errorf("live: %s: <script setup src>: %s is not in the templates", p, script.setupSrc)
+				return nil, nil, nil, nil, fmt.Errorf("live: %s: <script setup src>: %s is not in the templates", p, script.setupSrc)
 			}
 			script.setup = string(b)
 		}
@@ -145,20 +149,20 @@ func loadTemplates(fsys fs.FS, tracking, vite bool, funcs ...template.FuncMap) (
 		}
 		src, root, err := injectRoot(f.name, f.src, cf.ct.live, setup, setup != "" && f.script.hasSetup)
 		if err != nil {
-			return nil, nil, nil, fmt.Errorf("live: %w", err)
+			return nil, nil, nil, nil, fmt.Errorf("live: %w", err)
 		}
 		if setup != "" && root == "" {
 			which, ln := "<script setup>", f.script.setupLine
 			if !f.script.hasSetup {
 				which, ln = "<script>", f.script.plainLine
 			}
-			return nil, nil, nil, fmt.Errorf("live: %s:%d: a component's %s loads with its root element, and the template has several; wrap them in one element, or mark one with attrs", f.name, ln, which)
+			return nil, nil, nil, nil, fmt.Errorf("live: %s:%d: a component's %s loads with its root element, and the template has several; wrap them in one element, or mark one with attrs", f.name, ln, which)
 		}
 		if f.script != nil {
 			scripts = append(scripts, f.script)
 		}
 		if cf.ct.live && root == "" {
-			return nil, nil, nil, fmt.Errorf("live: %s: %s is a live component, so its template is one element (the one its updates replace); wrap it in one", f.name, cf.ct.typ.Name())
+			return nil, nil, nil, nil, fmt.Errorf("live: %s: %s is a live component, so its template is one element (the one its updates replace); wrap it in one", f.name, cf.ct.typ.Name())
 		}
 		files[i].src, cf.rootTag = src, root
 	}
@@ -166,24 +170,36 @@ func loadTemplates(fsys fs.FS, tracking, vite bool, funcs ...template.FuncMap) (
 	for _, p := range pages {
 		src, err := fs.ReadFile(fsys, p)
 		if err != nil {
-			return nil, nil, nil, err
+			return nil, nil, nil, nil, err
 		}
 		text, _, names, err := extractScripts(p, "", string(src), r)
 		if err != nil {
-			return nil, nil, nil, fmt.Errorf("live: %w", err)
+			return nil, nil, nil, nil, fmt.Errorf("live: %w", err)
 		}
 		files = append(files, file{name: p, src: text, names: names})
 	}
 	sort.Slice(files, func(i, j int) bool { return files[i].name < files[j].name })
 
 	for _, f := range files {
+		// A page that imports components is live's; another's errors
+		// wait until it is used as a page.
+		fail := func(err error) error {
+			if f.tag != "" || len(f.names) > 0 {
+				return err
+			}
+			broken[pageName(f.name)] = err
+			return nil
+		}
 		if err := checkPascalTags(f.name, f.src, islands, r); err != nil {
-			return nil, nil, nil, fmt.Errorf("live: %w", err)
+			return nil, nil, nil, nil, fmt.Errorf("live: %w", err)
 		}
 		c := &compiler{file: f.name, comps: files2, pages: pages, islands: islands}
 		out, err := c.compile(f.src)
 		if err != nil {
-			return nil, nil, nil, fmt.Errorf("live: %s", spellTags(err.Error(), f.names))
+			if err := fail(fmt.Errorf("live: %s", spellTags(err.Error(), f.names))); err != nil {
+				return nil, nil, nil, nil, err
+			}
+			continue
 		}
 		key := f.name
 		if f.tag == "" {
@@ -193,7 +209,7 @@ func loadTemplates(fsys fs.FS, tracking, vite bool, funcs ...template.FuncMap) (
 		if f.script != nil {
 			uses := handlers[key]
 			if err := f.script.check(files2[f.tag].ct, &uses); err != nil {
-				return nil, nil, nil, fmt.Errorf("live: %w", err)
+				return nil, nil, nil, nil, fmt.Errorf("live: %w", err)
 			}
 			handlers[key] = uses
 		}
@@ -204,7 +220,7 @@ func loadTemplates(fsys fs.FS, tracking, vite bool, funcs ...template.FuncMap) (
 		if f.tag != "" && files2[f.tag].ct.live {
 			// A live component's events are its own: check them now.
 			if err := checkUses(reflect.PointerTo(files2[f.tag].ct.typ), handlers[key]); err != nil {
-				return nil, nil, nil, err
+				return nil, nil, nil, nil, err
 			}
 		}
 		var body string
@@ -220,24 +236,29 @@ func loadTemplates(fsys fs.FS, tracking, vite bool, funcs ...template.FuncMap) (
 		}
 		body += c.slots.String()
 		if _, err := t.New(f.name).Parse(body); err != nil {
-			msg := fmt.Sprintf("live: %s: %s", f.name, spellTags(err.Error(), f.names))
-			if f.tag == "" && strings.Contains(err.Error(), " not defined") && !strings.Contains(f.src, "{{define") {
-				// Another package's view, sharing the folder, with its
-				// own funcs: an error only if live renders it.
-				stub := `{{define "` + strings.TrimSuffix(path.Base(f.name), ".html") + `"}}{{lvBroken ` + strconv.Quote(msg) + `}}{{end}}`
-				if _, err := t.New(f.name).Parse(stub); err == nil {
-					continue
-				}
+			if err := fail(fmt.Errorf("live: %s: %s", f.name, spellTags(err.Error(), f.names))); err != nil {
+				return nil, nil, nil, nil, err
 			}
-			return nil, nil, nil, fmt.Errorf("%s", msg)
+			continue
+		}
+	}
+	for name, err := range broken {
+		delete(handlers, name+".html")
+		// Rendering it anyway says why it isn't there.
+		stub := `{{define "` + name + `"}}{{lvBroken ` + strconv.Quote(err.Error()) + `}}{{end}}`
+		if _, err := t.New(name + ".broken").Parse(stub); err != nil {
+			return nil, nil, nil, nil, err
 		}
 	}
 	if err := prepare(t, tracking); err != nil {
-		return nil, nil, nil, fmt.Errorf("live: %w", err)
+		return nil, nil, nil, nil, fmt.Errorf("live: %w", err)
 	}
 	set.t = t
-	return t, handlers, scripts, nil
+	return t, handlers, scripts, broken, nil
 }
+
+// pageName is a page's template name: live/counter.html is counter.
+func pageName(p string) string { return strings.TrimSuffix(path.Base(p), ".html") }
 
 // injectRoot rewrites a component template's root element (the element
 // marked attrs, else the first element) so the caller's extra attributes

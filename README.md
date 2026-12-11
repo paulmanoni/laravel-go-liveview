@@ -555,8 +555,9 @@ Other editors can run `live lsp` as an HTML language server.
   has a `live.Attrs` field to collect it. `on*` attributes never fall
   through.
 - Pages sit in any folder except a `components` one, named by their base
-  name. Another package's view in the same folder, using funcs live
-  doesn't have, loads anyway and fails only if live renders it.
+  name. A template that fails to load and imports no component (another
+  package's view, like an Inertia `app.html`) is skipped; routing it as a
+  live page reports its error at startup.
 - Imports: a page may hold a `<script setup>` of imports only. With the
   Vite plugin, an `@/` path that is no template is left to Vite's alias. Slot
   content uses the imports of the file it's written in. An `<x-card>` tag

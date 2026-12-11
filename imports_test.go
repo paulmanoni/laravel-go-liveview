@@ -1,8 +1,10 @@
 package live
 
 import (
+	"fmt"
 	"strings"
 	"testing"
+	"testing/fstest"
 )
 
 type Branch struct {
@@ -94,13 +96,26 @@ func TestViewsRoot(t *testing.T) {
 	if want := `<section class="card"><h2>a</h2><b>1</b></section>`; !strings.Contains(got, want) {
 		t.Errorf("got %s, want %s", got, want)
 	}
-	e, err := engineWith(t, files)
+	fsys := fstest.MapFS{}
+	for k, v := range files {
+		fsys[k] = &fstest.MapFile{Data: []byte(v)}
+	}
+	e, err := New(Config{Templates: fsys})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.render(&appPage{}); err == nil || !strings.Contains(err.Error(), `app.html: template: app.html:1: function "viteReactRefresh" not defined`) {
+	const why = `app.html: template: app.html:1: function "viteReactRefresh" not defined`
+	if _, err := e.render(&appPage{}); err == nil || !strings.Contains(err.Error(), why) {
 		t.Errorf("rendering another package's view: %v", err)
 	}
+	func() {
+		defer func() {
+			if r := recover(); r == nil || !strings.Contains(fmt.Sprint(r), why) {
+				t.Errorf("Page of another package's view: %v", r)
+			}
+		}()
+		e.Page(func() any { return &appPage{} })
+	}()
 	files["live/shop.html"] = `<script setup>import Card from "@/components/crad"</script><Card title="a" />`
 	if _, err := engineWith(t, files); err == nil || !strings.Contains(err.Error(), `no component components/crad.html`) {
 		t.Errorf("@/ typo: %v", err)

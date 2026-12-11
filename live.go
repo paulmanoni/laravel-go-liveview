@@ -116,7 +116,9 @@ type Engine struct {
 	statics staticTable // every frame's statics, once per process
 
 	scriptsMu sync.Mutex
-	scripts   *scriptBundle // the component scripts, served under Prefix
+	brokenMu  sync.Mutex
+	broken    map[string]error // pages that did not load, by name
+	scripts   *scriptBundle    // the component scripts, served under Prefix
 }
 
 type pendingSession struct {
@@ -148,10 +150,16 @@ func New(cfg Config) (*Engine, error) {
 }
 
 func (e *Engine) parse() (*template.Template, error) {
-	t, handlers, scripts, err := loadTemplates(e.cfg.Templates, !e.cfg.NoTracking, e.cfg.Vite, e.cfg.Funcs)
+	t, handlers, scripts, broken, err := loadTemplates(e.cfg.Templates, !e.cfg.NoTracking, e.cfg.Vite, e.cfg.Funcs)
 	if err != nil {
 		return nil, err
 	}
+	if err := broken[strings.TrimSuffix(e.cfg.Layout, ".html")]; err != nil && e.cfg.Layout != "" {
+		return nil, err
+	}
+	e.brokenMu.Lock()
+	e.broken = broken
+	e.brokenMu.Unlock()
 	if e.handlers == nil {
 		e.handlers = handlers
 	}
@@ -382,6 +390,12 @@ func newID() string {
 // checkHandlers checks the @event handlers a page's template file names
 // against the page's methods.
 func (e *Engine) checkHandlers(page any) error {
+	e.brokenMu.Lock()
+	err := e.broken[templateName(page)]
+	e.brokenMu.Unlock()
+	if err != nil {
+		return err
+	}
 	return checkUses(reflect.TypeOf(page), e.handlers[templateName(page)+".html"])
 }
 
