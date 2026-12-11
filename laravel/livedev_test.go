@@ -5,6 +5,7 @@ import (
 	"context"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -71,5 +72,43 @@ func TestLiveDev(t *testing.T) {
 	got, _ := os.ReadFile(out)
 	if !strings.HasPrefix(string(got), "dev -overlay=") || !strings.Contains(string(got), "overlay.json") {
 		t.Fatalf("laravel got %q", got)
+	}
+}
+
+// live:build runs go build with the overlay, so the binary registers
+// every component.
+func TestLiveBuild(t *testing.T) {
+	args := os.Args
+	t.Cleanup(func() { os.Args = args })
+	os.Args = []string{"app", "live:build"}
+	a, err := laravel.New(laravel.Options{
+		Config:   laraveltest.Config(),
+		Env:      config.NewEnv(nil),
+		Packages: []laravel.Package{livelaravel.New(livelaravel.Config{Templates: fstest.MapFS{"x.html": {Data: []byte(`<script setup>import Unregistered from "./unregistered"</script><Unregistered />`)}, "unregistered.html": {Data: []byte(`<i></i>`)}}})},
+	})
+	if err != nil {
+		t.Fatalf("live:build boots without components: %v", err)
+	}
+	defer a.Close()
+
+	// A stand-in go records the build's arguments.
+	real, err := exec.LookPath("go")
+	if err != nil {
+		t.Skip("no go command")
+	}
+	bin, out := t.TempDir(), filepath.Join(t.TempDir(), "args")
+	script := "#!/bin/sh\nif [ \"$1\" = env ]; then exec " + real + " \"$@\"; fi\necho \"$@\" > " + out + "\n"
+	if err := os.WriteFile(filepath.Join(bin, "go"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	var stdout bytes.Buffer
+	if err := a.Call(context.Background(), console.New(nil, &stdout, &stdout), "live:build", "-o", "bin/app"); err != nil {
+		t.Fatalf("live:build: %v\n%s", err, stdout.String())
+	}
+	got, _ := os.ReadFile(out)
+	if !strings.HasPrefix(string(got), "build -overlay=") || !strings.HasSuffix(strings.TrimSpace(string(got)), "-o bin/app .") {
+		t.Fatalf("go got %q", got)
 	}
 }

@@ -15,6 +15,7 @@ package livelaravel
 import (
 	"context"
 	"errors"
+	"flag"
 	"fmt"
 	"html/template"
 	"net/http"
@@ -133,7 +134,7 @@ func Live(path string, page any) *routing.Route {
 func devRun() bool {
 	for _, a := range os.Args[1:] {
 		if !strings.HasPrefix(a, "-") {
-			return a == devCommand{}.Name()
+			return a == devCommand{}.Name() || a == (&buildCommand{}).Name()
 		}
 	}
 	return false
@@ -177,7 +178,7 @@ func (p *Package) Register(r *laravel.Registrar) error {
 	if p.cfg.Owner == nil {
 		p.cfg.Owner = owner
 	}
-	r.Commands(devCommand{})
+	r.Commands(devCommand{}, &buildCommand{})
 	// live:dev needs no engine: components register once it restarts
 	// the app with the overlay, so loading templates now could only fail.
 	p.dev = devRun()
@@ -197,7 +198,7 @@ func (p *Package) Register(r *laravel.Registrar) error {
 			Name("live.runtime").Timeout(0)
 	})
 	if err != nil && strings.Contains(err.Error(), "no component") {
-		err = fmt.Errorf("%w (start the app with laravel live:dev, which registers components)", err)
+		err = fmt.Errorf("%w (start the app with laravel live:dev, or build it with laravel live:build: both register components)", err)
 	}
 	return err
 }
@@ -317,4 +318,36 @@ func (devCommand) Description() string {
 
 func (devCommand) Run(ctx context.Context, c *console.Console) error {
 	return devtool.Run("dev", nil)
+}
+
+// buildCommand is laravel live:build: go build with every component
+// registered through the live build overlay, so a production binary
+// needs no live.Register lines either.
+type buildCommand struct{ out string }
+
+func (*buildCommand) Name() string { return "live:build" }
+
+func (*buildCommand) Description() string {
+	return "Build the app with live components registered"
+}
+
+func (b *buildCommand) Flags(flags *flag.FlagSet) {
+	flags.StringVar(&b.out, "o", "", "write the binary to `file` (go build -o)")
+}
+
+func (b *buildCommand) Run(ctx context.Context, c *console.Console) error {
+	return devtool.Run("build", buildArgs(b.out, c.Args))
+}
+
+// buildArgs are go build's arguments: -o when given, then the packages
+// (the module's root when none).
+func buildArgs(out string, rest []string) []string {
+	var args []string
+	if out != "" {
+		args = append(args, "-o", out)
+	}
+	if len(rest) == 0 {
+		rest = []string{"."}
+	}
+	return append(args, rest...)
 }

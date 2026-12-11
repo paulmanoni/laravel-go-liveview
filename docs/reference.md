@@ -409,6 +409,10 @@ laravel live:dev
   you. There are no `live.Register` lines and no generated files. It also
   rebuilds when a `.go` file under `resources/` changes, and Ctrl+C stops
   both the dev server and your app.
+  Everything `laravel dev` starts (air, a queue worker) builds with the
+  components registered, so `.air.toml` needs nothing.
+- `laravel live:build -o bin/app` is `go build` with the same
+  registration, for the binary you deploy.
 - Pages are ordinary framework routes, so `.Name`, `.Middleware` and
   `route:list` work, and pages and events run through the web middleware.
   Inside `route.Prefix` or `route.Group`, use
