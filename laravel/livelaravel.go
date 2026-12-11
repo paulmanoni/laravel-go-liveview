@@ -51,6 +51,12 @@ type Package struct {
 	err    error
 	web    *routing.Router
 	dev    bool // this process runs live:dev
+
+	mw       *laravel.Middleware // the app's, for its global middleware
+	appCfg   *config.Config
+	disp     dispatcher
+	services []func(ctx context.Context) any
+	plans    sync.Map // reflect.Type -> []injection
 }
 
 // New returns the package; Templates default to resources/views.
@@ -178,6 +184,17 @@ func (p *Package) Register(r *laravel.Registrar) error {
 	if p.cfg.Owner == nil {
 		p.cfg.Owner = owner
 	}
+	p.appCfg = r.Config()
+	r.Middleware(func(m *laravel.Middleware) { p.mw = m })
+	if p.cfg.Within == nil {
+		p.cfg.Within = p.within
+	}
+	if p.cfg.Go == nil {
+		p.cfg.Go = goBackground
+	}
+	if p.cfg.Inject == nil {
+		p.cfg.Inject = p.inject
+	}
 	r.Commands(devCommand{}, &buildCommand{})
 	// live:dev needs no engine: components register once it restarts
 	// the app with the overlay, so loading templates now could only fail.
@@ -227,6 +244,9 @@ func (p *Package) handler(h http.Handler) web.Handler {
 func (p *Package) pageHandler(h http.Handler) web.Handler {
 	serve := p.handler(h)
 	return func(r *web.Request) *web.Response {
+		if runMessage(r) {
+			return web.NoContent()
+		}
 		if r.Header.Get("X-Inertia") != "" {
 			return web.NoContent().Then(func(_ *web.Request, res *web.Response) error {
 				res.Status = http.StatusConflict

@@ -141,7 +141,7 @@ func (e *Engine) serveSocket(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 	// What the page loads once its browser is there, such as a slow query.
-	cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	cctx, cancel := context.WithTimeout(withBase(ctx, nil, r), 30*time.Second)
 	p, ok := s.connected(cctx)
 	cancel()
 	if ok {
@@ -163,7 +163,7 @@ func (e *Engine) serveSocket(w http.ResponseWriter, r *http.Request) {
 		if m.T != "event" && m.T != "patch" {
 			continue
 		}
-		evCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		evCtx, cancel := context.WithTimeout(withBase(ctx, nil, r), 30*time.Second)
 		var p Patch
 		if m.T == "patch" {
 			p = s.patchTo(evCtx, m.URL)

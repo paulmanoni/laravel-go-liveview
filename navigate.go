@@ -307,13 +307,12 @@ func (e *Engine) serveNavigate(w http.ResponseWriter, r *http.Request, layout *c
 		// As on a join: what the page loads once it shows comes after.
 		// The request's context: what its middleware put there, such as
 		// the signed-in user, is the page's.
-		ctx := context.WithoutCancel(r.Context())
-		go func() {
+		e.background(context.WithoutCancel(r.Context()), func(ctx context.Context) {
 			cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 			defer cancel()
 			if p, ok := s.connected(cctx); ok {
 				s.enqueue(serverMsg{T: "ok", Patch: p})
 			}
-		}()
+		})
 	}
 }

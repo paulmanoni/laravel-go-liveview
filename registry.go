@@ -271,6 +271,9 @@ func (ct *componentType) newInstance(ctx context.Context) (reflect.Value, error)
 			return v, err
 		}
 	}
+	if f, ok := ctx.Value(injectKey{}).(func(context.Context, any)); ok {
+		f(ctx, v.Interface())
+	}
 	return v, callHook(v, "Init", ctx, nil)
 }
 

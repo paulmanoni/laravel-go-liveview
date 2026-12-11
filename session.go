@@ -158,8 +158,15 @@ func (s *Session) Event(ctx context.Context, name string, args map[string]any) P
 // cid ("" for the page), renders that component again and returns what
 // changed in it.
 func (s *Session) ComponentEvent(ctx context.Context, cid, name string, args map[string]any) Patch {
+	return s.within(ctx, s.address(), func(ctx context.Context) Patch {
+		return s.componentEvent(ctx, cid, name, args)
+	})
+}
+
+func (s *Session) componentEvent(ctx context.Context, cid, name string, args map[string]any) Patch {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.injectAll(ctx)
 	s.js, s.emits = nil, nil
 	ctx = context.WithValue(ctx, sessionKey{}, s)
 	target := s.page
@@ -243,10 +250,28 @@ func (s *Session) stamp(p Patch) Patch {
 // joins, and returns what it changed; false when there is nothing to send.
 func (s *Session) connected(ctx context.Context) (Patch, bool) {
 	s.mu.Lock()
+	if s.joined || !reflect.ValueOf(s.page).MethodByName("Connected").IsValid() {
+		s.joined = true
+		s.mu.Unlock()
+		return Patch{}, false
+	}
+	s.mu.Unlock()
+	sent := false
+	p := s.within(ctx, s.address(), func(ctx context.Context) Patch {
+		p, ok := s.connectedIn(ctx)
+		sent = ok
+		return p
+	})
+	return p, sent || p.JS != nil
+}
+
+func (s *Session) connectedIn(ctx context.Context) (Patch, bool) {
+	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.joined {
 		return Patch{}, false
 	}
+	s.injectAll(ctx)
 	s.joined = true
 	pv := reflect.ValueOf(s.page)
 	if !pv.MethodByName("Connected").IsValid() {

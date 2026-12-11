@@ -96,7 +96,7 @@ func (e *Engine) servePost(w http.ResponseWriter, r *http.Request) {
 		writeMsgs(w, s.lastReply) // a retry: the handler ran already
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(withBase(r.Context(), w, r), 30*time.Second)
 	defer cancel()
 	msgs := s.handle(ctx, m)
 	s.lastRef, s.lastReply = m.Ref, msgs
@@ -112,13 +112,17 @@ func (s *Session) handle(ctx context.Context, m clientMsg) []serverMsg {
 		if reflect.ValueOf(s.page).MethodByName("Connected").IsValid() {
 			// What the page loads once the browser is there arrives on
 			// the event stream, so the join answers at once.
-			go func() {
-				cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+			bctx := context.WithoutCancel(ctx)
+			if b, ok := ctx.Value(baseKey{}).(base); ok {
+				bctx = withBase(bctx, nil, b.r) // the reply is written by then
+			}
+			s.e.background(bctx, func(ctx context.Context) {
+				cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 				defer cancel()
 				if p, ok := s.connected(cctx); ok {
 					s.enqueue(serverMsg{T: "ok", Patch: p})
 				}
-			}()
+			})
 		}
 		return msgs
 	case "resync":
@@ -242,26 +246,34 @@ func (e *Engine) servePoll(w http.ResponseWriter, r *http.Request) {
 // command to navigate there instead.
 func (s *Session) patchTo(ctx context.Context, raw string) Patch {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.js, s.emits = nil, nil
 	if s.req == nil {
+		s.mu.Unlock()
 		return Patch{Error: s.e.errorText(errors.New("live: this session has no page request to patch"))}
 	}
 	u, err := s.req.URL.Parse(raw)
-	if err != nil || u.Host != "" && u.Host != s.req.Host || !s.e.sameRoute(s.req.URL, u) {
+	ok := err == nil && (u.Host == "" || u.Host == s.req.Host) && s.e.sameRoute(s.req.URL, u) &&
+		reflect.ValueOf(s.page).MethodByName("HandleParams").IsValid()
+	s.mu.Unlock()
+	if !ok {
+		// Another route, or a page that takes no new address (Mount may
+		// need what the route's middleware loads): load it anew.
 		return Patch{JS: []Command{{Op: "visit", Arg: raw}}}
 	}
 	u.Scheme, u.Host = "", ""
+	return s.within(ctx, u.RequestURI(), func(ctx context.Context) Patch { return s.patchIn(ctx, u) })
+}
+
+// patchIn moves the page to u, a page of its route.
+func (s *Session) patchIn(ctx context.Context, u *url.URL) Patch {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.injectAll(ctx)
+	s.js, s.emits = nil, nil
 	ctx = context.WithValue(ctx, sessionKey{}, s)
 	req := s.req.Clone(ctx)
 	req.URL = u
 	req.RequestURI = u.RequestURI()
 	pv := reflect.ValueOf(s.page)
-	if !pv.MethodByName("HandleParams").IsValid() {
-		// Mount may need what the route's middleware loads, which a
-		// patch doesn't run: without HandleParams, load the page anew.
-		return Patch{JS: []Command{{Op: "visit", Arg: raw}}}
-	}
 	if err := callHook(pv, "HandleParams", ctx, req); err != nil {
 		return Patch{Error: s.e.errorText(err), JS: s.js}
 	}
