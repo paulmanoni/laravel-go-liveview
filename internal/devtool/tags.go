@@ -2,7 +2,8 @@ package devtool
 
 import "strings"
 
-// xtag is one <x-…> tag of a template, as byte offsets into it.
+// xtag is one component tag of a template, <Card> (or a stale <x-card>),
+// as byte offsets into it.
 type xtag struct {
 	start          int // the '<'
 	name           string
@@ -39,7 +40,7 @@ func scanTagsOf(src string, all bool) []xtag {
 		if src[i] != '<' || i+1 >= len(src) {
 			continue
 		}
-		if all && !(src[i+1] >= 'a' && src[i+1] <= 'z' || src[i+1] >= 'A' && src[i+1] <= 'Z') || !all && !strings.HasPrefix(src[i+1:], "x-") {
+		if all && !(src[i+1] >= 'a' && src[i+1] <= 'z' || src[i+1] >= 'A' && src[i+1] <= 'Z') || !all && !strings.HasPrefix(src[i+1:], "x-") && !(src[i+1] >= 'A' && src[i+1] <= 'Z') {
 			continue
 		}
 		t := xtag{start: i, nameAt: i + 1}
@@ -121,8 +122,15 @@ func isNameByte(c byte) bool {
 
 func isSpaceByte(c byte) bool { return c == ' ' || c == '\t' || c == '\n' || c == '\r' }
 
-// component is the tag's component name: x-data is data; x-slot:… is none.
+// component is the tag's component: Data (or x-data) is data; x-slot:…
+// and <DIV> are none.
 func (t xtag) component() string {
+	if t.name != "" && t.name[0] >= 'A' && t.name[0] <= 'Z' {
+		if !isComponentName(t.name) {
+			return ""
+		}
+		return kebab(t.name)
+	}
 	n := strings.TrimPrefix(t.name, "x-")
 	if strings.HasPrefix(n, "slot") && (len(n) == 4 || n[4] == ':') {
 		return ""

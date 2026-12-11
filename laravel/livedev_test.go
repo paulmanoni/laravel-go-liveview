@@ -23,7 +23,10 @@ type Board struct{}
 // A component that is not registered fails the app with a hint, except
 // under live:dev, which starts laravel dev with the overlay instead.
 func TestLiveDev(t *testing.T) {
-	views := fstest.MapFS{"board.html": {Data: []byte("<div><x-unregistered /></div>")}}
+	views := fstest.MapFS{
+		"board.html":        {Data: []byte(`<script setup>import Unregistered from "./unregistered"</script><div><Unregistered /></div>`)},
+		"unregistered.html": {Data: []byte(`<i></i>`)},
+	}
 	build := func() (*laravel.App, error) {
 		return laravel.New(laravel.Options{
 			Config:   laraveltest.Config(),

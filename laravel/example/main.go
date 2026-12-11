@@ -18,14 +18,14 @@ import (
 //go:embed views
 var views embed.FS
 
-// Card is a stateless component: <x-card title="…">…</x-card>.
+// Card is a stateless component: <Card title="…">…</Card>.
 type Card struct {
 	live.Component
 	Title    string `live:",required"`
 	Children live.Node
 }
 
-// Tally is a live component: each <x-tally> keeps its own count and
+// Tally is a live component: each <Tally> keeps its own count and
 // tells the page when it changes.
 type Tally struct {
 	live.LiveComponent
@@ -55,7 +55,7 @@ func (c *Counter) Reset(ctx context.Context) error { c.Total = 0; return nil }
 func main() {
 	sub, _ := fs.Sub(views, "views")
 	laravel.Run(laravel.Options{
-		// An app's templates default to resources/views/live: New() is enough.
+		// An app's templates default to resources/views: New() is enough.
 		Packages: []laravel.Package{livelaravel.New(livelaravel.Config{Templates: sub})},
 		Routes: laravel.Routes{Web: func(route *routing.Router, _ *config.Config) {
 			livelaravel.Live("/", &Counter{})

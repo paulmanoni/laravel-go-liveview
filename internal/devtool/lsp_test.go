@@ -68,29 +68,38 @@ type Data struct {
 
 	c := start(t, root)
 
+	os.MkdirAll(filepath.Join(dir, "components"), 0o755)
+	os.WriteFile(filepath.Join(dir, "components", "data.html"), []byte("<h1>{{.Title}}</h1>"), 0o644)
 	uri := pathURI(filepath.Join(dir, "counter.html"))
-	text := "Hello\n<x-data size=\"3\" />\n<x-dta />\n<x-data title=\"a\" s"
+	text := "Hello\n<Data size=\"3\" />\n<Dta />\n<Data title=\"a\" s\n<x-data />"
 	var notes []map[string]any
 	c.notify("textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": uri, "languageId": "html", "version": 1, "text": text}})
 
-	// Tag completion after "<x-d".
-	res := c.call("textDocument/completion", map[string]any{"textDocument": map[string]any{"uri": uri}, "position": position{1, 4}}, &notes)
-	if !strings.Contains(string(res), `"label":"x-data"`) {
+	// Tag completion after "<D" adds the import.
+	res := c.call("textDocument/completion", map[string]any{"textDocument": map[string]any{"uri": uri}, "position": position{1, 2}}, &notes)
+	if !strings.Contains(string(res), `"label":"Data"`) || !strings.Contains(string(res), `"newText":"\u003cscript setup\u003e\n  import Data from \"./components/data\"\n\u003c/script\u003e\n\n"`) {
 		t.Fatalf("tag completion: %s", res)
 	}
 	diags := fmt.Sprint(notes)
-	if !strings.Contains(diags, "<x-data>: title is required") || !strings.Contains(diags, `no component "dta" (did you mean x-data?)`) {
-		t.Fatalf("diagnostics: %s", diags)
+	for _, want := range []string{
+		"<Data>: title is required",
+		"<Dta>: no component Dta (did you mean Data?)",
+		`<Data> is not imported; add import Data from "./components/data" to <script setup>`,
+		`<x-data>: components are imported; write <Data> and add import Data from "./components/data" to <script setup>`,
+	} {
+		if !strings.Contains(diags, want) {
+			t.Fatalf("diagnostics: want %s in %s", want, diags)
+		}
 	}
 
 	// Prop completion at the end: title is set, so size is offered.
-	res = c.call("textDocument/completion", map[string]any{"textDocument": map[string]any{"uri": uri}, "position": position{3, 19}}, nil)
+	res = c.call("textDocument/completion", map[string]any{"textDocument": map[string]any{"uri": uri}, "position": position{3, 17}}, nil)
 	if !strings.Contains(string(res), `"label":"size"`) || strings.Contains(string(res), `"label":"title"`) {
 		t.Fatalf("prop completion: %s", res)
 	}
 
 	// Hover on size shows its Go field.
-	res = c.call("textDocument/hover", map[string]any{"textDocument": map[string]any{"uri": uri}, "position": position{1, 9}}, nil)
+	res = c.call("textDocument/hover", map[string]any{"textDocument": map[string]any{"uri": uri}, "position": position{1, 7}}, nil)
 	if !strings.Contains(string(res), "Size int") || !strings.Contains(string(res), `Default`) {
 		t.Fatalf("hover: %s", res)
 	}
@@ -99,6 +108,17 @@ type Data struct {
 	res = c.call("textDocument/definition", map[string]any{"textDocument": map[string]any{"uri": uri}, "position": position{1, 3}}, nil)
 	if !strings.Contains(string(res), "data.go") || !strings.Contains(string(res), `"line":5`) {
 		t.Fatalf("definition: %s", res)
+	}
+
+	// With the import, the tag is known and the import is used; an
+	// unused one is reported.
+	notes = nil
+	text = "<script setup>\n  import Data from \"./components/data\"\n  import Other from \"./other\"\n</script>\n<Data title=\"a\" />"
+	c.notify("textDocument/didChange", map[string]any{"textDocument": map[string]any{"uri": uri, "version": 2}, "contentChanges": []map[string]any{{"text": text}}})
+	c.call("textDocument/hover", map[string]any{"textDocument": map[string]any{"uri": uri}, "position": position{4, 2}}, &notes)
+	diags = fmt.Sprint(notes)
+	if strings.Contains(diags, "<Data") || !strings.Contains(diags, `import Other from "./other" is unused`) {
+		t.Fatalf("diagnostics with imports: %s", diags)
 	}
 	c.call("shutdown", nil, nil)
 	c.notify("exit", nil)

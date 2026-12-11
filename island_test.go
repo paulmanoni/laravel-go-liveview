@@ -66,7 +66,7 @@ func TestIsland(t *testing.T) {
 // load, class and style go on the island's element.
 func TestIslandFallback(t *testing.T) {
 	e, err := engineWith(t, map[string]string{
-		"planner.html": `<island:week :days=".Days" load="visible" class="h-{{len .Days}}"><p>Loading {{len .Days}} days</p><x-badge n="3" /></island:week><i>after</i>`,
+		"planner.html": `<script setup>import Badge from "./badge"</script><island:week :days=".Days" load="visible" class="h-{{len .Days}}"><p>Loading {{len .Days}} days</p><Badge n="3" /></island:week><i>after</i>`,
 		"badge.html":   `<em>{{.N}}</em>`,
 	})
 	if err != nil {

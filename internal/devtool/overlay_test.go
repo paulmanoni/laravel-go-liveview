@@ -46,7 +46,7 @@ func main() {
 	_, err := live.New(live.Config{Templates: fstest.MapFS{
 		"components/button.html": {Data: []byte("<button>{{.Children}}</button>")},
 		"components/badge.html":  {Data: []byte("<b>{{.N}}</b>")},
-		"page.html":              {Data: []byte("<x-button>ok <x-badge n=\"2\" /></x-button>")},
+		"page.html":              {Data: []byte("<script setup>import Button from \"./components/button\"; import Badge from \"./components/badge\"</script><Button>ok <Badge n=\"2\" /></Button>")},
 	}})
 	fmt.Println("err:", err)
 }
