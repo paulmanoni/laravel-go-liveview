@@ -53,11 +53,12 @@ type Config struct {
 	// Funcs are added to the templates' function map.
 	Funcs template.FuncMap
 
-	// Layout is the component that wraps a page on its first render: the
-	// struct's name, like "AppLayout". Its Children is the page, its
-	// Title (if any) the page's Title(), and the page's scripts go in its
-	// <head>, before its own (after an import map). Its own scripts stay
-	// where they are. Empty uses the component Layout if there
+	// Layout names the component that wraps a page on its first render,
+	// like "AppLayout": one embedding live.Layout. Empty uses the one
+	// component that does, else a minimal built-in document. The page is
+	// its Children, the page's Title() its Title (if it has one), and the
+	// page's scripts go in its <head>, before its own (after an import
+	// map). Its own scripts stay where they are. Empty uses the component Layout if there
 	// is one, else a minimal built-in document.
 	Layout string
 
@@ -121,6 +122,7 @@ type Engine struct {
 	statics staticTable // every frame's statics, once per process
 
 	scriptsMu sync.Mutex
+	layout    *componentType // nil: the built-in document
 	brokenMu  sync.Mutex
 	broken    map[string]error // pages that did not load, by name
 	scripts   *scriptBundle    // the component scripts, served under Prefix
@@ -149,10 +151,9 @@ func New(cfg Config) (*Engine, error) {
 	if err != nil {
 		return nil, err
 	}
-	if ct, err := layoutOf(cfg.Layout); err != nil {
+	e.layout, err = layoutOf(cfg.Layout, func(tag string) bool { return t.Lookup("x-"+tag) != nil })
+	if err != nil {
 		return nil, err
-	} else if ct != nil && t.Lookup("x-"+ct.tag) == nil {
-		return nil, fmt.Errorf("live: the layout %s has no template: add %s.html", ct.typ.Name(), strings.ReplaceAll(ct.tag, "-", "_"))
 	}
 	e.tmpl = t
 	go e.sweep()
@@ -290,10 +291,7 @@ func (e *Engine) writeDocument(w http.ResponseWriter, page any, content string) 
 		Script:  e.bundle().scriptTag(e.cfg.Prefix) + template.HTML(`<script defer src="`+template.HTMLEscapeString(e.cfg.Prefix)+`/live.js"></script>`),
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	ct, err := layoutOf(e.cfg.Layout)
-	if err != nil {
-		return err
-	}
+	ct := e.layout
 	if ct == nil {
 		return defaultLayout.Execute(w, data)
 	}
@@ -347,30 +345,38 @@ func withScripts(doc, scripts string) string {
 	return doc[:end] + scripts + doc[end:]
 }
 
-// layoutOf is the layout component name picks: a registered struct with
-// a Children slot. "" is Layout's, if registered, else none.
-func layoutOf(name string) (*componentType, error) {
+// layoutOf is the layout component name picks; "" is the one component
+// embedding Layout whose template these templates have, if any.
+func layoutOf(name string, has func(tag string) bool) (*componentType, error) {
 	comps := registered()
-	if name == "" {
-		if ct := comps["layout"]; ct != nil {
-			if _, ok := ct.slots[""]; ok {
-				return ct, nil
-			}
+	var layouts, names []string
+	for _, c := range comps {
+		names = append(names, c.typ.Name())
+		if c.layout && has(c.tag) {
+			layouts = append(layouts, c.typ.Name())
 		}
-		return nil, nil
+	}
+	sort.Strings(names)
+	sort.Strings(layouts)
+	if name == "" {
+		switch len(layouts) {
+		case 0:
+			return nil, nil
+		case 1:
+			return comps[kebab(layouts[0])], nil
+		}
+		return nil, fmt.Errorf("live: %s all embed live.Layout; name the one pages use in Config.Layout", strings.Join(layouts, ", "))
 	}
 	ct := comps[kebab(name)]
 	if ct == nil || ct.typ.Name() != name {
-		names := make([]string, 0, len(comps))
-		for _, c := range comps {
-			names = append(names, c.typ.Name())
-		}
-		sort.Strings(names)
-		return nil, fmt.Errorf("live: Config.Layout %q: no component %s%s; a layout is a component: type %s struct { live.Component; Title string; Children live.Node }, with %s.html writing {{.Children}} in its <body>",
-			name, name, didYouMean(name, names), pascal(name), strings.ReplaceAll(kebab(pascal(name)), "-", "_"))
+		return nil, fmt.Errorf("live: Config.Layout %q: no component %s%s; a layout embeds live.Layout: type %s struct { live.Layout; Title string; Children live.Node }",
+			name, name, didYouMean(name, names), pascal(name))
 	}
-	if _, ok := ct.slots[""]; !ok {
-		return nil, fmt.Errorf("live: the layout %s has no Children live.Node field, for the page", name)
+	if !ct.layout {
+		return nil, fmt.Errorf("live: Config.Layout %q: %s is a component, not a layout; embed live.Layout instead", name, name)
+	}
+	if !has(ct.tag) {
+		return nil, fmt.Errorf("live: the layout %s has no template: add %s.html", name, strings.ReplaceAll(ct.tag, "-", "_"))
 	}
 	return ct, nil
 }

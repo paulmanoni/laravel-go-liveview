@@ -214,7 +214,7 @@ func scan(root string) ([]unit, error) {
 }
 
 // components parses one file: the non-generic struct types that embed
-// live.Component or live.LiveComponent, and the types it registers.
+// live.Component, live.LiveComponent or live.Layout, and the types it registers.
 func components(path string) (types, registered []string, pkg string, err error) {
 	src, err := os.ReadFile(path)
 	if err != nil {
@@ -257,7 +257,7 @@ func components(path string) (types, registered []string, pkg string, err error)
 					continue
 				}
 				if sel, ok := fld.Type.(*ast.SelectorExpr); ok {
-					if x, ok := sel.X.(*ast.Ident); ok && x.Name == alias && (sel.Sel.Name == "Component" || sel.Sel.Name == "LiveComponent") {
+					if x, ok := sel.X.(*ast.Ident); ok && x.Name == alias && (sel.Sel.Name == "Component" || sel.Sel.Name == "LiveComponent" || sel.Sel.Name == "Layout") {
 						types = append(types, n.Name.Name)
 					}
 				}

@@ -114,7 +114,7 @@ func fileComponents(path string) []*compInfo {
 			for _, fld := range st.Fields.List {
 				if len(fld.Names) == 0 {
 					if sel, ok := fld.Type.(*ast.SelectorExpr); ok {
-						if x, ok := sel.X.(*ast.Ident); ok && x.Name == alias && (sel.Sel.Name == "Component" || sel.Sel.Name == "LiveComponent") {
+						if x, ok := sel.X.(*ast.Ident); ok && x.Name == alias && (sel.Sel.Name == "Component" || sel.Sel.Name == "LiveComponent" || sel.Sel.Name == "Layout") {
 							embeds, c.Live = true, sel.Sel.Name == "LiveComponent"
 						}
 					}

@@ -3,6 +3,7 @@ package live
 import (
 	"fmt"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -153,14 +154,14 @@ func TestPagesBesideStructs(t *testing.T) {
 }
 
 type AppLayout struct {
-	Component
+	Layout
 	Title    string `default:"App"`
 	Children Node
 }
 
 var _ = Register[AppLayout]()
 
-// A layout is a component: the page is its Children, and the page's
+// A layout is a component embedding live.Layout: the page is its Children, and the page's
 // scripts end its <head>.
 func TestLayoutComponent(t *testing.T) {
 	fsys := fstest.MapFS{
@@ -176,7 +177,7 @@ func TestLayoutComponent(t *testing.T) {
 		t.Fatalf("misnamed import: %v", err)
 	}
 	fsys["app_layout.html"].Data = []byte(strings.ReplaceAll(string(fsys["app_layout.html"].Data), "Nav", "Badge"))
-	e, err := New(Config{Templates: fsys, Layout: "AppLayout"})
+	e, err := New(Config{Templates: fsys}) // the one layout with a template
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -194,7 +195,7 @@ func TestLayoutComponent(t *testing.T) {
 	}
 	for layout, want := range map[string]string{
 		"AppLayot": `Config.Layout "AppLayot": no component AppLayot (did you mean AppLayout?)`,
-		"Badge":    `the layout Badge has no Children live.Node field`,
+		"Badge":    `Badge is a component, not a layout; embed live.Layout instead`,
 	} {
 		if _, err := New(Config{Templates: fsys, Layout: layout}); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%s: got %v, want %s", layout, err, want)
@@ -203,3 +204,30 @@ func TestLayoutComponent(t *testing.T) {
 }
 
 func (appPage) Title() string { return "Pens" }
+
+type bareLayout struct{ Layout }
+
+type SideLayout struct {
+	Layout
+	Children Node
+}
+
+var _ = Register[SideLayout]()
+
+func TestLayoutMarker(t *testing.T) {
+	if _, err := describe(reflect.TypeFor[bareLayout]()); err == nil || !strings.Contains(err.Error(), "embeds live.Layout, so it has a Children live.Node field") {
+		t.Errorf("no Children: %v", err)
+	}
+	fsys := fstest.MapFS{
+		"shop.html":        {Data: []byte(`<p></p>`)},
+		"app_layout.html":  {Data: []byte(`<html><body>{{.Children}}</body></html>`)},
+		"side_layout.html": {Data: []byte(`<html><body><aside></aside>{{.Children}}</body></html>`)},
+	}
+	if _, err := New(Config{Templates: fsys}); err == nil || !strings.Contains(err.Error(), "AppLayout, SideLayout all embed live.Layout; name the one pages use in Config.Layout") {
+		t.Errorf("two layouts: %v", err)
+	}
+	e, err := New(Config{Templates: fsys, Layout: "SideLayout"})
+	if err != nil || e.layout.typ.Name() != "SideLayout" {
+		t.Errorf("picked: %v", err)
+	}
+}

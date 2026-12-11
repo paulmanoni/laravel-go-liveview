@@ -31,6 +31,16 @@ type Component struct {
 // its own events.
 type LiveComponent struct{ Component }
 
+// Layout is embedded by the component every page renders in on its
+// first load: a whole document, with the page as its Children.
+//
+//	type AppLayout struct {
+//		live.Layout
+//		Title    string `default:"My app"`
+//		Children live.Node
+//	}
+type Layout struct{ Component }
+
 // Node is rendered markup passed into a component: the field named
 // Children (or tagged live:"default") gets the tag's children, other Node
 // fields are named slots, <x-slot:footer> for Footer. An empty Node is
@@ -92,6 +102,7 @@ type componentType struct {
 	tag      string // "cart-item"
 	typ      reflect.Type
 	live     bool
+	layout   bool                 // embeds Layout
 	props    map[string]propField // by attribute name
 	order    []string
 	slots    map[string]int // slot name ("" default) -> field index
@@ -140,6 +151,7 @@ func typeName(t reflect.Type) string { return t.PkgPath() + "." + t.Name() }
 var (
 	componentT     = reflect.TypeFor[Component]()
 	liveComponentT = reflect.TypeFor[LiveComponent]()
+	layoutT        = reflect.TypeFor[Layout]()
 	slotT          = reflect.TypeFor[Node]()
 	attrsT         = reflect.TypeFor[Attrs]()
 )
@@ -155,8 +167,8 @@ func describe(t reflect.Type) (*componentType, error) {
 	embeds := false
 	for i := 0; i < t.NumField(); i++ {
 		f := t.Field(i)
-		if f.Anonymous && (f.Type == componentT || f.Type == liveComponentT) {
-			embeds, ct.live = true, f.Type == liveComponentT
+		if f.Anonymous && (f.Type == componentT || f.Type == liveComponentT || f.Type == layoutT) {
+			embeds, ct.live, ct.layout = true, f.Type == liveComponentT, f.Type == layoutT
 			continue
 		}
 		if !f.IsExported() {
@@ -197,7 +209,10 @@ func describe(t reflect.Type) (*componentType, error) {
 		}
 	}
 	if !embeds {
-		return nil, fmt.Errorf("live: Register[%s]: embed live.Component (stateless) or live.LiveComponent (stateful)", t.Name())
+		return nil, fmt.Errorf("live: Register[%s]: embed live.Component (stateless), live.LiveComponent (stateful) or live.Layout", t.Name())
+	}
+	if _, ok := ct.slots[""]; ct.layout && !ok {
+		return nil, fmt.Errorf("live: %s embeds live.Layout, so it has a Children live.Node field, where the page goes", t.Name())
 	}
 	if !ct.live {
 		pt := reflect.PointerTo(t)
