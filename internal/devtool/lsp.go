@@ -127,7 +127,7 @@ func (s *lsp) handle(method string, params json.RawMessage) (any, error) {
 		return map[string]any{
 			"capabilities": map[string]any{
 				"textDocumentSync":      1, // full
-				"completionProvider":    map[string]any{"triggerCharacters": []string{"<", "-", " ", ":", "@", "\"", ".", "("}},
+				"completionProvider":    map[string]any{"triggerCharacters": []string{"<", "-", " ", ":", "@", "\"", "'", ".", "(", "/"}},
 				"hoverProvider":         true,
 				"definitionProvider":    true,
 				"inlayHintProvider":     true,
@@ -503,6 +503,11 @@ func (s *lsp) hover(p docPos) any {
 }
 
 func (s *lsp) definition(p docPos) any {
+	if text := s.docs[p.TextDocument.URI]; text != "" {
+		if f := s.importTarget(p.TextDocument.URI, text, posOffset(text, p.Position)); f != "" {
+			return map[string]any{"uri": pathURI(f), "range": rng{}}
+		}
+	}
 	if f, m, _, _ := s.fieldAt(p.TextDocument.URI, posOffset(s.docs[p.TextDocument.URI], p.Position)); f != nil || m != nil {
 		file, line, col := "", 0, 0
 		if f != nil {
