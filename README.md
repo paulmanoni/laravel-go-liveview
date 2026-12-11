@@ -246,6 +246,30 @@ live dev
 - `live.Push(ctx, live.Command{...})` runs the same commands from a handler.
 - On `<x-…>` tags, events fall through to the component's root element.
 
+## Streams
+
+A feed, a chat or a log grows without bound. Make it a `live.Stream`:
+the browser keeps the items, the session drops them once sent.
+
+```go
+type Feed struct{ Posts live.Stream[Post] }
+
+func (f *Feed) Mount()                                 { f.Posts.Append(latest()...) }
+func (f *Feed) Remove(ctx context.Context, id int) error { f.Posts.Delete(fmt.Sprint("post-", id)); return nil }
+```
+
+```html
+<ul>{{range stream .Posts}}<li id="post-{{.ID}}">{{.Text}}</li>{{end}}</ul>
+```
+
+`go run ./examples/feed` runs it.
+
+- Each item needs an `id` on its first element. `Delete` takes that id;
+  appending an item whose id the browser holds replaces it in place.
+- `Append`, `Prepend`, `Delete(id)`, `Reset(items...)` and `Limit(n)`
+  (the browser keeps at most n, dropping from the far end).
+- After a reconnect the browser keeps what it has.
+
 ## Islands
 
 An island is a client component (Vue, or any JavaScript) inside a live

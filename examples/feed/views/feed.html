@@ -1,0 +1,10 @@
+<form @submit="Post">
+  <input name="text" placeholder="Say something">
+  <button>Post</button>
+</form>
+<ul id="posts">
+  {{range stream .Posts}}
+  <li id="post-{{.ID}}">{{.Text}} <button @click="Remove(.ID)">×</button></li>
+  {{end}}
+</ul>
+<p>{{.Next}} posted</p>

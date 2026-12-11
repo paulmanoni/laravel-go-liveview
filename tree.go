@@ -2,6 +2,7 @@ package live
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"html/template"
 	"io"
@@ -121,6 +122,9 @@ func markList(l *parse.ListNode, closers string) {
 			markItem(n.ElseList, inner)
 			out = append(out, text(mBlock), n, text(mBlockEnd))
 		case *parse.RangeNode:
+			if x := streamRange(n); x != nil {
+				out = append(out, streamMarker(x))
+			}
 			markItem(n.List, mItemEnd)
 			markItem(n.ElseList, "")
 			out = append(out, text(mBlock), n, text(mBlockEnd))
@@ -180,7 +184,7 @@ func stripMarkers(s string) string {
 			continue
 		}
 		i++
-		if s[i] == 'c' || s[i] == 'h' || s[i] == 's' {
+		if s[i] == 'c' || s[i] == 'h' || s[i] == 's' || s[i] == 't' {
 			if k := strings.IndexByte(s[i+1:], 0); k >= 0 {
 				i += k + 1
 			}
@@ -204,10 +208,11 @@ type tframe struct {
 }
 
 type tblock struct {
-	items []*tframe
-	dep   uint64
-	keep  uint64
-	held  *hblock
+	items  []*tframe
+	stream *streamOps // a stream's block: items to add, kept by the browser
+	dep    uint64
+	keep   uint64
+	held   *hblock
 }
 
 type tref string
@@ -225,6 +230,7 @@ type treeParser struct {
 	i     int
 	insts map[string]*tframe
 	order []string
+	ops   *streamOps // read, for the block that follows
 }
 
 // frame reads text and dynamics up to a closing marker (left unread).
@@ -254,9 +260,21 @@ func (p *treeParser) frame() *tframe {
 			inner := p.frame()
 			p.expect('e')
 			push(collapse(inner))
+		case 't':
+			end := strings.IndexByte(p.src[p.i+2:], 0)
+			if end < 0 {
+				p.i = len(p.src)
+				continue
+			}
+			ops := &streamOps{}
+			if json.Unmarshal([]byte(p.src[p.i+2:p.i+2+end]), ops) == nil {
+				p.ops = ops
+			}
+			p.i += 2 + end + 1
 		case 'b':
 			p.i += 2
-			b := &tblock{}
+			b := &tblock{stream: p.ops}
+			p.ops = nil
 			switch k, h := p.hash(); k {
 			case 'h':
 				b.dep = h

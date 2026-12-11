@@ -155,6 +155,9 @@ func (sh *shadow) enc(n any) any {
 		}
 		return map[string]any{"t": id, "s": n.s, "d": d}
 	case *tblock:
+		if n.stream != nil {
+			return sh.encStream(n)
+		}
 		if n.keep != 0 {
 			sh.stale = true
 			return ""
@@ -169,6 +172,37 @@ func (sh *shadow) enc(n any) any {
 	}
 	return ""
 }
+
+// encStream is a stream's change: the browser keeps its items, so the
+// change is the same whether it holds the stream or not.
+func (sh *shadow) encStream(n *tblock) any {
+	o := n.stream
+	m := map[string]any{"st": o.ID}
+	if len(n.items) > 0 {
+		items := make([]any, len(n.items))
+		for i, it := range n.items {
+			at := -1
+			if i < len(o.At) {
+				at = o.At[i]
+			}
+			items[i] = []any{at, strings.TrimPrefix(itemKey(it), "k:"), sh.enc(it)}
+		}
+		m["it"] = items
+	}
+	if len(o.Del) > 0 {
+		m["dx"] = o.Del
+	}
+	if o.Reset {
+		m["rs"] = 1
+	}
+	if o.Limit > 0 {
+		m["lm"] = o.Limit
+	}
+	return m
+}
+
+// hstream is a stream as the shadow holds it: by id, without its items.
+type hstream int64
 
 func (sh *shadow) str(s string) any {
 	if len(s) < refMin {
@@ -212,6 +246,10 @@ func (sh *shadow) keepFrame(f *tframe, budget *int, deps map[uint64]bool) *hfram
 		case *tframe:
 			kid(i, sh.keepFrame(x, budget, deps))
 		case *tblock:
+			if x.stream != nil {
+				kid(i, hstream(x.stream.ID))
+				continue
+			}
 			if x.keep != 0 {
 				deps[x.held.dep] = true
 				keepDeps(x.held, deps)
@@ -307,6 +345,13 @@ func (sh *shadow) diff(old, neu any) (any, bool) {
 			return map[string]any{"u": u}, true
 		}
 	case *tblock:
+		if n.stream != nil {
+			if o, ok := old.(hstream); ok && int64(o) == n.stream.ID && len(n.items) == 0 &&
+				len(n.stream.Del) == 0 && !n.stream.Reset {
+				return nil, false
+			}
+			return sh.encStream(n), true
+		}
 		if n.keep != 0 {
 			if o, ok := old.(*hblock); ok && o.dep == n.keep {
 				n.held = o
@@ -767,8 +812,8 @@ func hasKept(n any) bool {
 			}
 		}
 	case *tblock:
-		if n.keep != 0 {
-			return true
+		if n.keep != 0 || n.stream != nil {
+			return true // a stream's items are the browser's too
 		}
 		for _, it := range n.items {
 			if hasKept(it) {

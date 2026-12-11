@@ -41,7 +41,7 @@
     };
     root.lvSend = send;
     root.lvIslands = new Map();
-    root.lvTrees = { statics: {}, strs: {}, trees: {} };
+    root.lvTrees = { statics: {}, strs: {}, trees: {}, streams: {} };
     roots.push(root);
     mountIslands(root);
 
@@ -240,6 +240,10 @@
   //           {k: steps}   a loop: n keep, -n skip, frame new,
   //                        {u} changed, {m: i, u?} the old item i moved
   //           {p: steps}   a long string by tokens: n keep, -n skip, "…"
+  //   stream  {st, it?: [[at, key, frame]], dx?: [key], rs?, lm?}
+  //           a list the browser keeps (across rejoins too): reset,
+  //           deletes, then items added at 0 or the end (-1), or in
+  //           place of the item with their key
   function applyTrees(root, full, entries) {
     const st = root.lvTrees;
     if (full) {
@@ -277,6 +281,7 @@
 
   function decode(st, v) {
     if (typeof v === "string") return v;
+    if (v.st != null) return stream(st, v);
     if (v.id != null) return { ref: v.id };
     if (v.r != null) {
       if (v.v != null) st.strs[v.r] = v.v;
@@ -288,6 +293,44 @@
     const s = st.statics[v.t];
     if (!s || s.length !== v.d.length + 1) throw new Error("live: unknown statics " + v.t);
     return { t: v.t, s, d: v.d.map((x) => decode(st, x)) };
+  }
+
+  function stream(st, v) {
+    let s = st.streams[v.st];
+    if (!s || v.rs) s = st.streams[v.st] = { keys: [], items: [], limit: s ? s.limit : 0 };
+    if (v.lm) s.limit = v.lm;
+    for (const k of v.dx || []) {
+      const i = s.keys.indexOf(k);
+      if (i >= 0) {
+        s.keys.splice(i, 1);
+        s.items.splice(i, 1);
+      }
+    }
+    let front = false;
+    for (const [at, key, f] of v.it || []) {
+      const item = decode(st, f);
+      const i = key ? s.keys.indexOf(key) : -1;
+      if (i >= 0) s.items[i] = item;
+      else if (at === 0) {
+        s.keys.unshift(key);
+        s.items.unshift(item);
+        front = true;
+      } else {
+        s.keys.push(key);
+        s.items.push(item);
+        front = false;
+      }
+    }
+    while (s.limit > 0 && s.items.length > s.limit) {
+      if (front) {
+        s.keys.pop();
+        s.items.pop();
+      } else {
+        s.keys.shift();
+        s.items.shift();
+      }
+    }
+    return { st: v.st };
   }
 
   function change(st, f, v) {
@@ -371,6 +414,7 @@
         if (!t) throw new Error("live: unknown instance " + n.ref);
         write(t);
       } else if (n.c) n.c.forEach(write);
+      else if (n.st != null) (st.streams[n.st] || { items: [] }).items.forEach(write);
       else {
         for (let i = 0; i < n.d.length; i++) {
           parts.push(n.s[i]);
