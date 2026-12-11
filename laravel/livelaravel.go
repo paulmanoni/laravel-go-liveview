@@ -14,6 +14,7 @@ package livelaravel
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"html/template"
 	"net/http"
@@ -83,7 +84,13 @@ func withVite(funcs template.FuncMap) template.FuncMap {
 	}
 	assets := vite.New("public")
 	out["vite"] = func(entries ...string) (template.HTML, error) {
-		return assets.Tags(context.Background(), entries...)
+		tags, err := assets.Tags(context.Background(), entries...)
+		if errors.Is(err, vite.ErrNoManifest) {
+			// As the framework's own views do: pages render without
+			// assets, as in tests, until npm run build or npm run dev.
+			return "<!-- Vite manifest not found -->", nil
+		}
+		return tags, err
 	}
 	return out
 }

@@ -3,6 +3,7 @@ package live
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -199,5 +200,69 @@ func TestSocket(t *testing.T) {
 	reply = serverMsg{}
 	if err := wsjson.Read(ctx, c3, &reply); err != nil || reply.T != "render" {
 		t.Fatalf("resync after rejoin: %+v %v", reply, err)
+	}
+}
+
+// slowCounter loads its count once the browser is there.
+type slowCounter struct{ counter }
+
+func (c *slowCounter) Connected(ctx context.Context) error {
+	c.Count = 42
+	return nil
+}
+
+func TestConnected(t *testing.T) {
+	e := engine(t)
+	mux := http.NewServeMux()
+	mux.Handle("/", e.Page(func() any { return &slowCounter{} }))
+	mux.Handle("/_live/", e.Runtime())
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	res, err := http.Get(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(res.Body)
+	res.Body.Close()
+	if !strings.Contains(string(body), "<p>0</p>") {
+		t.Fatalf("Connected runs after the first render: %s", body)
+	}
+	sid := regexp.MustCompile(`data-lv-session="([^"]+)"`).FindSubmatch(body)[1]
+	ctx := context.Background()
+	join := func() *websocket.Conn {
+		c, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(srv.URL, "http")+"/_live/ws", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = wsjson.Write(ctx, c, clientMsg{T: "join", S: string(sid)})
+		var reply serverMsg
+		if err := wsjson.Read(ctx, c, &reply); err != nil || reply.T != "render" {
+			t.Fatalf("join: %+v %v", reply, err)
+		}
+		return c
+	}
+	c := join()
+	var reply serverMsg
+	if err := wsjson.Read(ctx, c, &reply); err != nil || reply.T != "ok" || !strings.Contains(fmt.Sprint(reply.Trees), "42") {
+		t.Fatalf("Connected's patch: %+v %v", reply, err)
+	}
+	// A rejoin doesn't run it again: the next message answers the event.
+	c.Close(websocket.StatusGoingAway, "")
+	var c2 *websocket.Conn
+	for i := 0; i < 50; i++ {
+		c2, _, _ = websocket.Dial(ctx, "ws"+strings.TrimPrefix(srv.URL, "http")+"/_live/ws", nil)
+		_ = wsjson.Write(ctx, c2, clientMsg{T: "join", S: string(sid)})
+		reply = serverMsg{}
+		if err := wsjson.Read(ctx, c2, &reply); err == nil && reply.T == "render" {
+			break
+		}
+		c2.CloseNow()
+		time.Sleep(10 * time.Millisecond)
+	}
+	defer c2.CloseNow()
+	_ = wsjson.Write(ctx, c2, clientMsg{T: "event", Ref: 1, Name: "Add", Args: map[string]any{"n": "1"}})
+	reply = serverMsg{}
+	if err := wsjson.Read(ctx, c2, &reply); err != nil || reply.Ref != 1 {
+		t.Fatalf("after a rejoin: %+v %v", reply, err)
 	}
 }

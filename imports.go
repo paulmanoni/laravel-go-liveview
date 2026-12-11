@@ -91,9 +91,6 @@ func (cs *componentScript) takeImports(r *importResolver, page bool) error {
 		name, spec := body[m[2]:m[3]], body[m[4]:m[5]]
 		ln := cs.setupLine + strings.Count(body[:m[0]], "\n")
 		if _, ok := islandKinds[path.Ext(spec)]; ok {
-			if page {
-				return fmt.Errorf("%s:%d: import %s from %q: a page's or layout's <script setup> imports components; import an island in a component", cs.file, ln, name, spec)
-			}
 			cs.islands = append(cs.islands, importedIsland{name: name, spec: spec, path: path.Join(path.Dir(cs.file), spec), line: ln})
 			cut = append(cut, [2]int{m[0], m[1]})
 			continue

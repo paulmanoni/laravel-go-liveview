@@ -490,6 +490,26 @@ Other editors can run `live lsp` as an HTML language server.
 - While an event is in flight, its element has `aria-busy="true"` and the
   `lv-busy` class.
 
+## Loading after the first paint
+
+A page's `Connected(ctx)` runs once, when its browser joins, and what it
+changes is sent as a patch. Load slow data there, and show a placeholder
+until it arrives:
+
+```go
+func (p *Report) Connected(ctx context.Context) error {
+	rows, err := slowQuery(ctx)
+	p.Rows, p.Loaded = rows, true
+	return err
+}
+```
+
+```html
+{{if .Loaded}}{{range .Rows}}…{{end}}{{else}}<div class="skeleton"></div>{{end}}
+```
+
+It doesn't run again when a dropped connection rejoins.
+
 ## Component rules
 
 - `default:"…"` sets a prop's default, and `live:",required"` makes it
@@ -507,12 +527,14 @@ Other editors can run `live lsp` as an HTML language server.
   does; other views are left alone. Elsewhere, a template that fails to
   load and imports no component (like an Inertia `app.html`) is skipped,
   and routing it as a live page reports its error at startup.
-- Imports: a page may hold a `<script setup>` of imports only. With the
+- Imports: a page may hold a `<script setup>` of imports only, of
+  components and (with the Vite plugin) islands. With the
   Vite plugin, an `@/` path that is no template is left to Vite's alias. Slot
   content uses the imports of the file it's written in. An `<x-card>` tag
   is an error that names the import to add.
 - A page file without `{{define}}` is the template of the page it's named
-  after, so `counter.html` belongs to `Counter`. Other top-level templates
+  after, so `counter.html` belongs to `Counter` and `order_edit.html` to
+  `OrderEdit`. Other top-level templates
   are pages too.
 - A live component's template is one element. DOM events on its tag
   (`@click`) are refused, because they belong inside its template. Events
@@ -545,7 +567,12 @@ type Layout struct {
 ```
 
 - The one layout is used without config. With several, `Config.Layout`
-  names the one pages use, like `"AppLayout"`.
+  names the one pages use, like `"AppLayout"`, and a page with a
+  `Layout() string` method picks its own:
+  `func (*Dashboard) Layout() string { return "AdminLayout" }`. A name
+  that is no layout fails when the page is routed, with a did-you-mean.
+- A layout's `Init(ctx)` gets the request's context, so it can read the
+  signed-in user (in a go.laravel.com app, `livelaravel.Request(ctx)`).
 - live's scripts go in `<head>` before the layout's own, after an import
   map. A layout's `<script>` tags stay where they are; its `<script
   setup>` holds imports only.

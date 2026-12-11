@@ -209,6 +209,16 @@ func TestImportedIslands(t *testing.T) {
 	if e.bundle().index != "" {
 		t.Errorf("with Vite the engine serves no scripts")
 	}
+	// A page imports an island too.
+	fsys["rated.html"] = &fstest.MapFile{Data: []byte(`<script setup>import StarRating from "./islands/star-rating.vue"</script><StarRating :value="5" />`)}
+	pe, err := New(Config{Templates: fsys, Vite: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if html, err := pe.render(&ratedPage{}); err != nil || !strings.Contains(html, `data-lv-island="StarRating"`) {
+		t.Errorf("a page's island: %v\n%s", err, html)
+	}
+	delete(fsys, "rated.html")
 
 	bad := map[string]string{
 		`<div><StarRating :valu=".Rating" /></div><script setup>import StarRating from "../islands/star-rating.vue"</script>`: `has no prop valu`,
@@ -288,3 +298,7 @@ func TestSetupSrc(t *testing.T) {
 		}
 	}
 }
+
+type ratedPage struct{}
+
+func (ratedPage) Template() string { return "rated" }
