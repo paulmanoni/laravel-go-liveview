@@ -70,6 +70,7 @@ func TestLiveComponents(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, want := range []string{
+		`data-lv-transport="websocket"`, // live components use the websocket
 		`<div data-lv-c="c1" class="stepper">a: <b>0</b>`,
 		`<div data-lv-c="c2" class="stepper">b: <b>0</b>`,
 		// slot contents keep the page's scope inside the component

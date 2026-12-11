@@ -25,12 +25,13 @@ var reactJS []byte
 
 // clientMsg is what the browser sends.
 type clientMsg struct {
-	T    string         `json:"t"` // "join", "event" or "resync"
+	T    string         `json:"t"` // "join", "event", "resync" or "patch"
 	Ref  int            `json:"ref"`
 	S    string         `json:"s,omitempty"`
 	Name string         `json:"name,omitempty"`
 	C    string         `json:"c,omitempty"` // the live component, "" for the page
 	Args map[string]any `json:"args,omitempty"`
+	URL  string         `json:"url,omitempty"` // a patch's new address
 }
 
 // serverMsg is what the server answers.
@@ -77,6 +78,9 @@ func (e *Engine) Runtime() http.Handler {
 		serveJS(w, r, src, "")
 	})
 	mux.HandleFunc("GET "+e.cfg.Prefix+"/ws", e.serveSocket)
+	mux.HandleFunc("POST "+e.cfg.Prefix+"/s/{id}", e.servePost)
+	mux.HandleFunc("GET "+e.cfg.Prefix+"/s/{id}/events", e.serveEvents)
+	mux.HandleFunc("GET "+e.cfg.Prefix+"/s/{id}/poll", e.servePoll)
 	return mux
 }
 
@@ -137,11 +141,16 @@ func (e *Engine) serveSocket(w http.ResponseWriter, r *http.Request) {
 			}
 			continue
 		}
-		if m.T != "event" {
+		if m.T != "event" && m.T != "patch" {
 			continue
 		}
 		evCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-		p := s.ComponentEvent(evCtx, m.C, m.Name, m.Args)
+		var p Patch
+		if m.T == "patch" {
+			p = s.patchTo(evCtx, m.URL)
+		} else {
+			p = s.ComponentEvent(evCtx, m.C, m.Name, m.Args)
+		}
 		cancel()
 		if err := wsjson.Write(ctx, c, serverMsg{T: "ok", Ref: m.Ref, Patch: p}); err != nil {
 			return

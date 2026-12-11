@@ -4,7 +4,8 @@ Live, server-rendered pages for Go, in the style of Phoenix LiveView.
 
 A page is a Go struct and an HTML template. Its fields are its state, and
 its methods handle events. After each event the server sends only what
-changed, over a websocket. You don't need a JavaScript build step.
+changed, over HTTP, server-sent events or a websocket. You don't need a
+JavaScript build step.
 
 ```go
 type Counter struct{ Count int }
@@ -27,7 +28,7 @@ if err != nil {
 	log.Fatal(err)
 }
 http.Handle("/", lv.Page(func() any { return &Counter{} }))
-http.Handle("/_live/", lv.Runtime()) // the client script and the websocket
+http.Handle("/_live/", lv.Runtime()) // the client script and its transports
 http.ListenAndServe(":8080", nil)
 ```
 

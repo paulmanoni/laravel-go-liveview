@@ -2,6 +2,7 @@ package livelaravel_test
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -146,5 +147,53 @@ func TestInertiaVisit(t *testing.T) {
 	res.Body.Close()
 	if res.StatusCode != http.StatusConflict || res.Header.Get("X-Inertia-Location") != "/orders/42?x=1" {
 		t.Fatalf("%d %q", res.StatusCode, res.Header.Get("X-Inertia-Location"))
+	}
+}
+
+// Without a websocket, a page's events go over HTTP POST through the
+// framework's web middleware, CSRF included.
+func TestHTTPTransport(t *testing.T) {
+	srv := app(t)
+	jar, _ := cookiejar.New(nil)
+	client := &http.Client{Jar: jar}
+	res, err := client.Get(srv.URL + "/orders/42")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(res.Body)
+	res.Body.Close()
+	if !strings.Contains(string(body), `data-lv-transport="http"`) {
+		t.Fatalf("transport: %s", body)
+	}
+	sid := regexp.MustCompile(`data-lv-session="([^"]+)"`).FindStringSubmatch(string(body))[1]
+	post := func(msg string) []map[string]any {
+		req, _ := http.NewRequest("POST", srv.URL+"/_live/s/"+sid, strings.NewReader(msg))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Origin", srv.URL)
+		req.Header.Set("Sec-Fetch-Site", "same-origin")
+		res, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		var out []map[string]any
+		if err := json.NewDecoder(res.Body).Decode(&out); err != nil || res.StatusCode != 200 {
+			t.Fatalf("post %s: %d %v", msg, res.StatusCode, err)
+		}
+		return out
+	}
+	if r := post(`{"t":"join","s":"` + sid + `"}`); r[0]["t"] != "render" {
+		t.Fatalf("join: %v", r)
+	}
+	r := post(`{"t":"event","ref":1,"name":"Add","args":{"n":"2"}}`)
+	if r[0]["error"] != nil || !strings.Contains(fmt.Sprint(r[0]["trees"]), "2") {
+		t.Fatalf("event: %v", r)
+	}
+	r = post(`{"t":"patch","ref":2,"url":"/orders/42?tab=items"}`)
+	if r[0]["url"] != "/orders/42?tab=items" || r[0]["error"] != nil {
+		t.Fatalf("patch: %v", r)
+	}
+	if r = post(`{"t":"patch","ref":3,"url":"/orders/43"}`); !strings.Contains(fmt.Sprint(r[0]["js"]), "visit") {
+		t.Fatalf("patch to another order: %v", r)
 	}
 }

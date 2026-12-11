@@ -678,6 +678,9 @@ func (c *compiler) compileAt(file, src string, offset int) (string, error) {
 				i = tag.end + end
 				continue
 			}
+			if err := c.checkNavigate(tag, line(file, offset+i)); err != nil {
+				return "", err
+			}
 			if !hasEventAttr(tag) {
 				out.WriteString(src[i:tag.end])
 				i = tag.end
@@ -730,6 +733,19 @@ func hasEventAttr(t *tagToken) bool {
 		}
 	}
 	return false
+}
+
+// checkNavigate refuses an lv-navigate value the client doesn't know.
+func (c *compiler) checkNavigate(t *tagToken, ln int) error {
+	for _, a := range t.attrs {
+		if a.name != "lv-navigate" {
+			continue
+		}
+		if v := a.value; v != "" && v != "replace" && v != "off" && !strings.Contains(v, "{{") {
+			return fmt.Errorf("%s:%d: lv-navigate=%q: its value is empty, \"replace\" or \"off\"%s", c.file, ln, v, didYouMean(v, []string{"replace", "off"}))
+		}
+	}
+	return nil
 }
 
 // compileAttrs replaces a tag's @event attributes with lv-* ones.
@@ -845,6 +861,9 @@ func (c *compiler) call(file string, tag *tagToken, children string, childOffset
 			on = append(on, strconv.Quote("$on:"+event), strconv.Quote(h))
 		}
 		tag = &tagToken{name: tag.name, attrs: kept, end: tag.end, selfClosing: tag.selfClosing}
+	}
+	if err := c.checkNavigate(tag, ln); err != nil {
+		return "", err
 	}
 	attrs, err := c.compileAttrs(tag, ln)
 	if err != nil {

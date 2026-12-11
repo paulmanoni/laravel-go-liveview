@@ -51,21 +51,29 @@
   function start(root) {
     const sid = root.getAttribute("data-lv-session");
     const proto = location.protocol === "https:" ? "wss:" : "ws:";
-    let ws;
+    // The page's transport: the server picks it by use (Config.Transport).
+    // The messages and diffs are the same on each.
+    let transport = root.getAttribute("data-lv-transport") || "websocket";
+    let ws, es, conn = null;
     let ref = 0;
     const queue = [];
     let joined = false;
     let retry = 0;
     let dropped = false;
+    let stopped = false;
+    let failures = 0; // websockets that closed before the join's reply
+    root.lvV = 0; // the version of the trees this page holds
 
     const send = (msg) => {
       msg.ref = ++ref;
-      if (joined) ws.send(JSON.stringify(msg));
+      if (joined && conn) conn(msg);
       else queue.push(msg);
+      return msg.ref;
     };
     root.lvSend = send;
     root.lvIslands = new Map();
     root.lvSetups = new Map();
+    root.lvPatches = new Map(); // ref -> how the address changes once its reply is applied
     // Records what a patch changes, for the onUpdate of the instances
     // around it; read synchronously, so the callback has nothing to do.
     root.lvObs = new MutationObserver(() => {});
@@ -75,47 +83,170 @@
     mountIslands(root);
     mountSetups(root);
 
-    // connect joins the page's session; after a dropped connection it
-    // joins again (the server keeps the session for a while) and asks for
-    // the page as the server now has it.
-    const connect = () => {
-      ws = new WebSocket(proto + "//" + location.host + PREFIX + "/ws");
-      ws.onopen = () => ws.send(JSON.stringify({ t: "join", s: sid, ref: 0 }));
-      ws.onmessage = (ev) => {
-        const msg = JSON.parse(ev.data);
-        if (msg.t === "reload") return location.reload();
-        // The join's reply is every tree, as the server now has it.
-        if (!joined) {
-          joined = true;
-          retry = 0;
-          root.classList.add("lv-connected");
-          queue.splice(0).forEach((m) => ws.send(JSON.stringify(m)));
-          if (dropped) setupCalls(root, "reconnect");
-          dropped = false;
-        }
-        root.lvObs.takeRecords(); // the scripts' own changes: not a patch
-        // A failed render is not retried: that would loop.
-        if (!apply(root, msg) && msg.t !== "render") send({ t: "resync" });
-        const changed = root.lvObs.takeRecords();
-        syncBinds(root);
+    const receive = (msg) => {
+      if (stopped) return;
+      if (msg.t === "reload") return location.reload();
+      // The join's reply is every tree, as the server now has it.
+      if (!joined) {
+        if (msg.t !== "render") return;
+        joined = true;
+        retry = 0;
+        failures = 0;
+        root.classList.add("lv-connected");
+        if (dropped) setupCalls(root, "reconnect");
+        dropped = false;
+        queue.splice(0).forEach((m) => conn(m));
+      }
+      const how = root.lvPatches.get(msg.ref);
+      root.lvPatches.delete(msg.ref);
+      // A reply made from trees this page doesn't hold: one before it went
+      // missing. Ask for every tree again.
+      if (msg.base && msg.base !== root.lvV) {
         settle(root, msg.ref);
-        mountIslands(root);
-        updateSetups(root, changed);
-        mountSetups(root);
-      };
-      ws.onclose = () => {
-        root.classList.remove("lv-connected");
-        if (joined) {
-          dropped = true;
-          setupCalls(root, "disconnect");
+        send({ t: "resync" });
+        return;
+      }
+      root.lvObs.takeRecords(); // the scripts' own changes: not a patch
+      // A failed render is not retried: that would loop.
+      const ok = apply(root, msg);
+      if (msg.v) root.lvV = msg.v;
+      if (!ok && msg.t !== "render") send({ t: "resync" });
+      if (msg.url && how) addressed(msg.url, how);
+      const changed = root.lvObs.takeRecords();
+      syncBinds(root);
+      settle(root, msg.ref);
+      mountIslands(root);
+      updateSetups(root, changed);
+      mountSetups(root);
+    };
+
+    const lost = () => {
+      root.classList.remove("lv-connected");
+      if (joined) {
+        dropped = true;
+        setupCalls(root, "disconnect");
+      }
+      // Replies in flight are lost: clear their busy state.
+      for (const r of [...root.lvBusy.keys()]) settle(root, r);
+      joined = false;
+    };
+
+    // post sends one message over HTTP; the reply is the messages a
+    // socket would have sent back. Messages go one at a time, in order,
+    // and a failed one is sent again with its ref, which the server
+    // answers from its last reply instead of running it twice.
+    let chain = Promise.resolve();
+    const post = (msg) => {
+      chain = chain.then(async () => {
+        for (let attempt = 0; !stopped; attempt++) {
+          try {
+            const res = await fetch(PREFIX + "/s/" + encodeURIComponent(sid), {
+              method: "POST",
+              headers: csrfHeaders({ "Content-Type": "application/json" }),
+              body: JSON.stringify(msg),
+              credentials: "same-origin",
+            });
+            if (!res.ok) throw new Error("live: " + res.status);
+            const msgs = await res.json();
+            if (joined) root.classList.add("lv-connected");
+            if (conn === post) msgs.forEach(receive); // not once a socket took over
+            return;
+          } catch (e) {
+            root.classList.remove("lv-connected");
+            if (attempt >= 5) return location.reload();
+            await sleep(Math.min(10000, 250 * 2 ** attempt));
+          }
         }
-        // Replies in flight are lost: clear their busy state.
-        for (const r of [...root.lvBusy.keys()]) settle(root, r);
-        joined = false;
-        setTimeout(connect, Math.min(10000, 250 * 2 ** retry++));
+      });
+    };
+
+    // events carries what the server sends outside a reply: server-sent
+    // events, else long polling when a proxy holds them back.
+    const events = () => {
+      let opened = false;
+      es = new EventSource(PREFIX + "/s/" + encodeURIComponent(sid) + "/events");
+      es.onopen = () => (opened = true);
+      es.onmessage = (ev) => { if (conn === post) receive(JSON.parse(ev.data)); };
+      setTimeout(() => {
+        if (!opened && !stopped && es) {
+          es.close();
+          es = null;
+          poll();
+        }
+      }, 10000);
+    };
+    const poll = async () => {
+      while (!stopped && conn === post && transport === "sse") {
+        try {
+          const res = await fetch(PREFIX + "/s/" + encodeURIComponent(sid) + "/poll", { credentials: "same-origin" });
+          const msgs = await res.json();
+          if (conn === post) msgs.forEach(receive);
+        } catch (e) {
+          await sleep(2000);
+        }
+      }
+    };
+
+    const useHTTP = (kind) => {
+      transport = kind;
+      conn = post;
+      post({ t: "join", s: sid, ref: 0 });
+      if (kind === "sse") events();
+    };
+
+    // socket joins the page's session over a websocket; after a dropped
+    // connection it joins again (the server keeps the session for a
+    // while) and asks for the page as the server now has it. One that
+    // can't open falls back to SSE, and tries again in the background.
+    const socket = (upgrade) => {
+      const w = new WebSocket(proto + "//" + location.host + PREFIX + "/ws");
+      let open = false;
+      const timer = setTimeout(() => { if (!open) w.close(); }, 3000);
+      w.onopen = () => {
+        open = true;
+        clearTimeout(timer);
+        w.send(JSON.stringify({ t: "join", s: sid, ref: 0 }));
+      };
+      w.onmessage = (ev) => {
+        const msg = JSON.parse(ev.data);
+        if (upgrade && conn !== wsSend) {
+          // The socket took the session over from SSE.
+          if (es) es.close();
+          es = null;
+          transport = "websocket";
+          joined = false;
+        }
+        ws = w;
+        conn = wsSend;
+        receive(msg);
+      };
+      w.onclose = () => {
+        clearTimeout(timer);
+        if (stopped) return;
+        if (upgrade && conn !== wsSend) return setTimeout(() => socket(true), Math.min(60000, 5000 * 3 ** retry++));
+        lost();
+        if (!open && ++failures >= 2) {
+          useHTTP("sse");
+          return setTimeout(() => socket(true), 5000);
+        }
+        setTimeout(() => socket(false), Math.min(10000, 250 * 2 ** retry++));
       };
     };
-    connect();
+    const wsSend = (msg) => ws.send(JSON.stringify(msg));
+
+    root.lvStop = () => {
+      stopped = true;
+      for (const inst of root.lvIslands.values()) {
+        try { if (inst && inst.destroy) inst.destroy(); } catch (e) { console.error("live:", e); }
+      }
+      if (ws) ws.close();
+      if (es) es.close();
+      const i = roots.indexOf(root);
+      if (i >= 0) roots.splice(i, 1);
+    };
+
+    if (transport === "websocket" && "WebSocket" in window) socket(false);
+    else useHTTP(transport === "http" ? "http" : "sse");
 
     // bind:value / bind:checked: write the field back as the user types.
     for (const domType of ["input", "change"]) {
@@ -664,9 +795,182 @@
         case "remove_class": el.classList.remove(cmd.arg); break;
         case "dispatch": el.dispatchEvent(new CustomEvent(cmd.arg, { bubbles: true })); break;
         case "navigate": location.assign(cmd.arg); return;
+        case "patch": go(cmd.arg, {}); return;
+        case "visit": go(cmd.arg, { visit: true }); return;
       }
     }
   }
+
+
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+  // csrfHeaders adds the XSRF-TOKEN cookie's value, as Axios does, for
+  // apps whose middleware checks POSTs for it.
+  function csrfHeaders(h) {
+    const m = document.cookie.match(/(?:^|;\s*)XSRF-TOKEN=([^;]*)/);
+    if (m) h["X-XSRF-TOKEN"] = decodeURIComponent(m[1]);
+    return h;
+  }
+
+  // Navigation. A link or a GET form inside lv-navigate moves without a
+  // page load: to the same path it is a patch (the page stays and hears
+  // the new address in HandleParams), to another live page with the same
+  // scripts and styles a visit (the body is swapped), anywhere else a
+  // full load. lv-navigate="replace" replaces the history entry instead
+  // of adding one; lv-navigate="off" opts a subtree out.
+  function navigable(el) {
+    const n = el.closest("[lv-navigate]");
+    if (!n) return null;
+    const v = n.getAttribute("lv-navigate");
+    return v === "off" ? null : { replace: v === "replace" };
+  }
+
+  document.addEventListener("click", (ev) => {
+    if (ev.defaultPrevented || ev.button !== 0 || ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey) return;
+    const a = ev.target.closest && ev.target.closest("a[href]");
+    if (!a || a.hasAttribute("download") || (a.target && a.target !== "_self")) return;
+    const how = navigable(a);
+    if (!how) return;
+    const u = new URL(a.href, location.href);
+    if (u.origin !== location.origin) return;
+    if (u.pathname === location.pathname && u.search === location.search && u.hash) return; // the browser scrolls
+    ev.preventDefault();
+    go(u.href, how);
+  });
+
+  document.addEventListener("submit", (ev) => {
+    const f = ev.target;
+    if (ev.defaultPrevented || !(f instanceof HTMLFormElement) || (f.getAttribute("method") || "get").toLowerCase() !== "get") return;
+    const how = navigable(f);
+    if (!how) return;
+    const u = new URL(f.action || location.href, location.href);
+    if (u.origin !== location.origin) return;
+    u.search = new URLSearchParams(new FormData(f, ev.submitter)).toString();
+    ev.preventDefault();
+    go(u.href, how);
+  });
+
+  window.addEventListener("popstate", (ev) => {
+    if (!ev.state || !ev.state.lv) return; // a hash change, or not ours
+    go(location.href, { pop: true, scroll: ev.state.scroll });
+  });
+  let here = location.href;
+  history.replaceState(Object.assign({}, history.state, { lv: true }), "");
+
+  // go moves to url: a patch when the first live root's page has its
+  // path, else a visit.
+  function go(url, how) {
+    const u = new URL(url, location.href);
+    if (u.origin !== location.origin) return location.assign(u.href);
+    const root = roots.find((r) => r.isConnected);
+    const from = new URL(here);
+    if (!how.visit && root && u.pathname === from.pathname) {
+      remember();
+      const r = root.lvSend({ t: "patch", url: u.pathname + u.search });
+      root.lvPatches.set(r, Object.assign({ hash: u.hash }, how));
+      return;
+    }
+    visit(u, how);
+  }
+
+  // remember keeps the scroll position in the current history entry,
+  // for back and forward.
+  function remember() {
+    history.replaceState(Object.assign({}, history.state, { lv: true, scroll: scrollY }), "");
+  }
+
+  // addressed updates the address once a patch's reply is applied.
+  function addressed(url, how) {
+    const u = new URL(url, location.href);
+    u.hash = how.hash || "";
+    here = u.href;
+    if (how.pop) {
+      if (how.scroll != null) scrollTo(0, how.scroll);
+      return;
+    }
+    if (how.replace) history.replaceState({ lv: true }, "", u.href);
+    else history.pushState({ lv: true }, "", u.href);
+  }
+
+  let busyBar;
+  function progress(on) {
+    clearTimeout(progress.t);
+    if (!on) {
+      document.documentElement.classList.remove("lv-navigating");
+      if (busyBar) busyBar.remove();
+      return;
+    }
+    progress.t = setTimeout(() => {
+      document.documentElement.classList.add("lv-navigating");
+      busyBar = busyBar || Object.assign(document.createElement("div"), { className: "lv-progress" });
+      busyBar.style.cssText = "position:fixed;top:0;left:0;height:2px;width:100%;z-index:2147483647;background:currentColor;opacity:.6";
+      document.body.appendChild(busyBar);
+    }, 150);
+  }
+
+  // assets are the scripts and styles a document loads.
+  function assets(doc) {
+    const out = new Set();
+    for (const el of doc.querySelectorAll("script[src]")) out.add(new URL(el.getAttribute("src"), location.href).href);
+    for (const el of doc.querySelectorAll('link[rel="stylesheet"][href]')) out.add(new URL(el.getAttribute("href"), location.href).href);
+    return out;
+  }
+
+  // visit fetches another page and swaps the body in when it is a live
+  // page loading nothing this one doesn't; else it loads it in full.
+  async function visit(u, how) {
+    progress(true);
+    let res, doc;
+    try {
+      res = await fetch(u.href, { headers: { Accept: "text/html", "X-Live-Navigate": "1" }, credentials: "same-origin" });
+      const type = res.headers.get("Content-Type") || "";
+      if (!res.ok || !type.includes("text/html")) throw new Error("not a page");
+      doc = new DOMParser().parseFromString(await res.text(), "text/html");
+    } catch (e) {
+      progress(false);
+      return location.assign(u.href);
+    }
+    const final = new URL(res.url || u.href);
+    final.hash = u.hash;
+    const have = assets(document);
+    const fits = doc.querySelector("[data-lv-root]") && [...assets(doc)].every((a) => have.has(a));
+    if (!fits || final.origin !== location.origin) {
+      progress(false);
+      return location.assign(final.href);
+    }
+    if (!how.pop) remember();
+    for (const r of [...roots]) {
+      setupCalls(r, "destroy");
+      r.lvStop();
+    }
+    document.title = doc.title;
+    document.body.replaceWith(document.adoptNode(doc.body));
+    // Parsed scripts don't run: run the body's, but not twice a file.
+    for (const old of document.body.querySelectorAll("script")) {
+      if (old.src && have.has(new URL(old.getAttribute("src"), location.href).href)) continue;
+      const el = document.createElement("script");
+      for (const a of old.attributes) el.setAttribute(a.name, a.value);
+      el.textContent = old.textContent;
+      old.replaceWith(el);
+    }
+    here = final.href;
+    if (!how.pop) {
+      if (how.replace) history.replaceState({ lv: true }, "", final.href);
+      else history.pushState({ lv: true }, "", final.href);
+    }
+    progress(false);
+    boot();
+    const target = final.hash && document.getElementById(decodeURIComponent(final.hash.slice(1)));
+    if (how.pop && how.scroll != null) scrollTo(0, how.scroll);
+    else if (target) target.scrollIntoView();
+    else scrollTo(0, 0);
+    const root = document.querySelector("[data-lv-root]");
+    if (root && !how.pop) {
+      if (!root.hasAttribute("tabindex")) root.setAttribute("tabindex", "-1");
+      root.focus({ preventScroll: true });
+    }
+  }
+  Live.navigate = (url, opts) => go(url, opts || {});
 
   // morphChildren makes from's children match to's, keeping nodes in
   // place where it can so focus, selection and listeners survive.
@@ -729,7 +1033,7 @@
     morphChildren(from, to, root);
   }
 
-  const boot = () => document.querySelectorAll("[data-lv-root]").forEach(start);
+  const boot = () => document.querySelectorAll("[data-lv-root]").forEach((r) => { if (!roots.includes(r)) start(r); });
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", boot);
   else boot();
 })();

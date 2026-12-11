@@ -173,7 +173,7 @@ func (c *Counter) Bad() {}
 `), 0o644)
 	c := start(t, root)
 	uri := pathURI(filepath.Join(dir, "counter.html"))
-	text := "<button @click=\"Add(1)\" @dblclick=\"Bad\" @keyup=\"Rset; js.hide('#m')\">+</button>\n<b @cl></b>\n<i @click=\"R\"></i>"
+	text := "<button @click=\"Add(1)\" @dblclick=\"Bad\" @keyup=\"Rset; js.hide('#m')\">+</button>\n<b @cl></b>\n<i @click=\"R\"></i>\n<a lv-na></a>"
 	var notes []map[string]any
 	c.notify("textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": uri, "languageId": "html", "version": 1, "text": text}})
 	at := func(line, col int) map[string]any {
@@ -184,6 +184,9 @@ func (c *Counter) Bad() {}
 	res := c.call("textDocument/completion", at(1, 6), &notes)
 	if !strings.Contains(string(res), `"label":"@click"`) {
 		t.Fatalf("events: %s", res)
+	}
+	if res := c.call("textDocument/completion", at(3, 8), nil); !strings.Contains(string(res), `"label":"lv-navigate"`) {
+		t.Fatalf("lv-navigate: %s", res)
 	}
 	diags := fmt.Sprint(notes)
 	if !strings.Contains(diags, "Counter.Bad needs ctx context.Context first") || !strings.Contains(diags, "Counter has no handler Rset (did you mean Reset?)") || strings.Contains(diags, "handler Add") || strings.Contains(diags, "handler js") {

@@ -25,6 +25,7 @@ import (
 	"io"
 	"io/fs"
 	"net/http"
+	"net/url"
 	"reflect"
 	"sort"
 	"strings"
@@ -106,6 +107,20 @@ type Config struct {
 	// user id. A page's socket joins only from a request with the same
 	// owner as the request that rendered it. Nil accepts any owner.
 	Owner func(r *http.Request) string
+
+	// Transport pins how browsers reach their sessions: "websocket",
+	// "sse" (server-sent events plus HTTP POST) or "http" (POST only).
+	// Empty picks by use: a page with live components uses the
+	// websocket, one with a Connected hook SSE, any other HTTP; a
+	// websocket that can't open falls back to SSE. Diffs are the same on
+	// every transport.
+	Transport string
+
+	// SameRoute reports whether two URLs are the same route, so going
+	// from one to the other keeps the page (a patch, see HandleParams).
+	// Nil compares paths only: /users?page=2 patches /users, /users/8
+	// is a navigate from /users/7.
+	SameRoute func(a, b *url.URL) bool
 }
 
 // LayoutData is what the layout template receives.
@@ -332,11 +347,16 @@ func (e *Engine) Page(newPage func() any) http.Handler {
 			http.Error(w, e.errorText(err), statusOf(err))
 			return
 		}
+		if err := callHook(reflect.ValueOf(page), "HandleParams", r.Context(), r); err != nil {
+			http.Error(w, e.errorText(err), statusOf(err))
+			return
+		}
 		s, err := newSession(e, page)
 		if err != nil {
 			http.Error(w, "live: "+err.Error(), http.StatusInternalServerError)
 			return
 		}
+		s.req = r.Clone(context.Background())
 		html, err := s.renderRoot(r.Context())
 		if err != nil {
 			http.Error(w, e.errorText(err), http.StatusInternalServerError)
