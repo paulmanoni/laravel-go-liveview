@@ -125,6 +125,9 @@ type Layout struct {
 </html>
 ```
 
+With several layouts, a page names its own:
+`func (*Dashboard) Layout() string { return "AdminLayout" }`.
+
 ## Streams
 
 A feed or a log can grow without bound. The browser keeps a

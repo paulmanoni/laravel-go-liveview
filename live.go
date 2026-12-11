@@ -123,6 +123,7 @@ type Engine struct {
 
 	scriptsMu sync.Mutex
 	layout    *componentType // nil: the built-in document
+	layoutErr error          // several layouts, none named: each page names its own
 	brokenMu  sync.Mutex
 	broken    map[string]error // pages that did not load, by name
 	scripts   *scriptBundle    // the component scripts, served under Prefix
@@ -151,9 +152,9 @@ func New(cfg Config) (*Engine, error) {
 	if err != nil {
 		return nil, err
 	}
-	e.layout, err = layoutOf(cfg.Layout, func(tag string) bool { return t.Lookup("x-"+tag) != nil })
-	if err != nil {
-		return nil, err
+	e.layout, e.layoutErr = layoutOf("Config.Layout", cfg.Layout, func(tag string) bool { return t.Lookup("x-"+tag) != nil })
+	if e.layoutErr != nil && (cfg.Layout != "" || !errors.Is(e.layoutErr, errLayouts)) {
+		return nil, e.layoutErr
 	}
 	e.tmpl = t
 	go e.sweep()
@@ -261,6 +262,10 @@ func (e *Engine) Page(newPage func() any) http.Handler {
 	if err := e.checkHandlers(newPage()); err != nil {
 		panic(err)
 	}
+	layout, err := e.layoutFor(newPage())
+	if err != nil {
+		panic(err)
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		page := newPage()
 		if err := callHook(reflect.ValueOf(page), "Mount", r.Context(), r); err != nil {
@@ -278,20 +283,38 @@ func (e *Engine) Page(newPage func() any) http.Handler {
 			return
 		}
 		e.pending.Store(s.id, &pendingSession{s: s, owner: e.owner(r), expires: time.Now().Add(e.cfg.SessionTTL)})
-		if err := e.writeDocument(w, page, html); err != nil {
+		if err := e.writeDocument(r.Context(), w, layout, page, html); err != nil {
 			http.Error(w, e.errorText(err), http.StatusInternalServerError)
 		}
 	})
 }
 
-func (e *Engine) writeDocument(w http.ResponseWriter, page any, content string) error {
+// layoutFor is the layout page renders in: the one its Layout method
+// names, else the engine's.
+func (e *Engine) layoutFor(page any) (*componentType, error) {
+	l, ok := page.(interface{ Layout() string })
+	if !ok {
+		if e.layoutErr != nil {
+			return nil, fmt.Errorf("live: page %s: %s, or give the page a Layout() string method", typeLabel(reflect.TypeOf(page)), strings.TrimPrefix(e.layoutErr.Error(), "live: "))
+		}
+		return e.layout, nil
+	}
+	t, err := e.templates()
+	if err != nil {
+		return nil, err
+	}
+	return layoutOf(typeLabel(reflect.TypeOf(page))+".Layout()", l.Layout(), func(tag string) bool { return t.Lookup("x-"+tag) != nil })
+}
+
+// writeDocument writes the page's first render inside its layout; ctx is
+// the request's, for the layout's Init and its components.
+func (e *Engine) writeDocument(ctx context.Context, w http.ResponseWriter, ct *componentType, page any, content string) error {
 	data := LayoutData{
 		Title:   titleOf(page),
 		Content: template.HTML(content),
 		Script:  e.bundle().scriptTag(e.cfg.Prefix) + template.HTML(`<script defer src="`+template.HTMLEscapeString(e.cfg.Prefix)+`/live.js"></script>`),
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	ct := e.layout
 	if ct == nil {
 		return defaultLayout.Execute(w, data)
 	}
@@ -299,7 +322,7 @@ func (e *Engine) writeDocument(w http.ResponseWriter, page any, content string) 
 	if err != nil {
 		return err
 	}
-	v, err := ct.newInstance(context.Background())
+	v, err := ct.newInstance(ctx)
 	if err != nil {
 		return err
 	}
@@ -308,7 +331,7 @@ func (e *Engine) writeDocument(w http.ResponseWriter, page any, content string) 
 	if f := sv.FieldByName("Title"); f.IsValid() && f.Kind() == reflect.String && data.Title != "" {
 		f.SetString(data.Title)
 	}
-	r := &renderPass{ctx: context.Background(), seen: map[string]bool{}, count: map[string]int{}}
+	r := &renderPass{ctx: ctx, seen: map[string]bool{}, count: map[string]int{}}
 	out, err := e.execute(t, r, "x-"+ct.tag, v.Interface(), "", "")
 	if err != nil {
 		return err
@@ -345,10 +368,13 @@ func withScripts(doc, scripts string) string {
 	return doc[:end] + scripts + doc[end:]
 }
 
+// errLayouts is several layouts and no name: pages name theirs.
+var errLayouts = errors.New("name the one pages use in Config.Layout")
+
 // layoutOf is the layout component name picks; "" is the one component
 // embedding Layout whose template these templates have, if any, not
 // counting a layout another one embeds.
-func layoutOf(name string, has func(tag string) bool) (*componentType, error) {
+func layoutOf(what, name string, has func(tag string) bool) (*componentType, error) {
 	comps := registered()
 	var layouts, names []string
 	wrapped := map[string]bool{} // layouts another layout embeds
@@ -372,15 +398,15 @@ func layoutOf(name string, has func(tag string) bool) (*componentType, error) {
 		case 1:
 			return comps[kebab(layouts[0])], nil
 		}
-		return nil, fmt.Errorf("live: %s all embed live.Layout; name the one pages use in Config.Layout", strings.Join(layouts, ", "))
+		return nil, fmt.Errorf("live: %s all embed live.Layout: %w", strings.Join(layouts, ", "), errLayouts)
 	}
 	ct := comps[kebab(name)]
 	if ct == nil || ct.typ.Name() != name {
-		return nil, fmt.Errorf("live: Config.Layout %q: no component %s%s; a layout embeds live.Layout: type %s struct { live.Layout; Title string; Children live.Node }",
-			name, name, didYouMean(name, names), pascal(name))
+		return nil, fmt.Errorf("live: %s %q: no component %s%s; a layout embeds live.Layout: type %s struct { live.Layout; Title string; Children live.Node }",
+			what, name, name, didYouMean(name, names), pascal(name))
 	}
 	if !ct.layout {
-		return nil, fmt.Errorf("live: Config.Layout %q: %s is a component, not a layout; embed live.Layout instead", name, name)
+		return nil, fmt.Errorf("live: %s %q: %s is a component, not a layout; embed live.Layout instead", what, name, name)
 	}
 	if !has(ct.tag) {
 		return nil, fmt.Errorf("live: the layout %s has no template: add %s.html", name, strings.ReplaceAll(ct.tag, "-", "_"))

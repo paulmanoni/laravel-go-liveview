@@ -545,7 +545,12 @@ type Layout struct {
 ```
 
 - The one layout is used without config. With several, `Config.Layout`
-  names the one pages use, like `"AppLayout"`.
+  names the one pages use, like `"AppLayout"`, and a page with a
+  `Layout() string` method picks its own:
+  `func (*Dashboard) Layout() string { return "AdminLayout" }`. A name
+  that is no layout fails when the page is routed, with a did-you-mean.
+- A layout's `Init(ctx)` gets the request's context, so it can read the
+  signed-in user (in a go.laravel.com app, `livelaravel.Request(ctx)`).
 - live's scripts go in `<head>` before the layout's own, after an import
   map. A layout's `<script>` tags stay where they are; its `<script
   setup>` holds imports only.

@@ -1,6 +1,7 @@
 package live
 
 import (
+	"context"
 	"fmt"
 	"net/http/httptest"
 	"reflect"
@@ -183,7 +184,7 @@ func TestLayoutComponent(t *testing.T) {
 	}
 	var b strings.Builder
 	w := httptest.NewRecorder()
-	if err := e.writeDocument(w, &appPage{}, `<p>Pens</p>`); err != nil {
+	if err := e.writeDocument(context.Background(), w, e.layout, &appPage{}, `<p>Pens</p>`); err != nil {
 		t.Fatal(err)
 	}
 	b.WriteString(w.Body.String())
@@ -223,14 +224,37 @@ func TestLayoutMarker(t *testing.T) {
 		"app_layout.html":  {Data: []byte(`<html><body>{{.Children}}</body></html>`)},
 		"side_layout.html": {Data: []byte(`<html><body><aside></aside>{{.Children}}</body></html>`)},
 	}
-	if _, err := New(Config{Templates: fsys}); err == nil || !strings.Contains(err.Error(), "AppLayout, SideLayout all embed live.Layout; name the one pages use in Config.Layout") {
-		t.Errorf("two layouts: %v", err)
+	// With two layouts, each page names its own.
+	e, err := New(Config{Templates: fsys})
+	if err != nil {
+		t.Fatal(err)
 	}
-	e, err := New(Config{Templates: fsys, Layout: "SideLayout"})
+	panics := func(page any) (msg string) {
+		defer func() { msg = fmt.Sprint(recover()) }()
+		e.Page(func() any { return page })
+		return ""
+	}
+	if msg := panics(&shop{}); !strings.Contains(msg, "page *live.shop: AppLayout, SideLayout all embed live.Layout: name the one pages use in Config.Layout, or give the page a Layout() string method") {
+		t.Errorf("a page naming none: %s", msg)
+	}
+	if msg := panics(&sidePage{"SideLayot"}); !strings.Contains(msg, `sidePage.Layout() "SideLayot": no component SideLayot (did you mean SideLayout?)`) {
+		t.Errorf("a misspelt layout: %s", msg)
+	}
+	w := httptest.NewRecorder()
+	e.Page(func() any { return &sidePage{"SideLayout"} }).ServeHTTP(w, httptest.NewRequest("GET", "/", nil))
+	if !strings.Contains(w.Body.String(), "<aside></aside><div data-lv-root") {
+		t.Errorf("a page in its layout: %s", w.Body.String())
+	}
+	e, err = New(Config{Templates: fsys, Layout: "SideLayout"})
 	if err != nil || e.layout.typ.Name() != "SideLayout" {
 		t.Errorf("picked: %v", err)
 	}
 }
+
+type sidePage struct{ layout string }
+
+func (p *sidePage) Template() string { return "shop" }
+func (p *sidePage) Layout() string   { return p.layout }
 
 // Shell is a layout of a kit: a whole document.
 type Shell struct {
@@ -266,14 +290,14 @@ func TestEmbeddedComponent(t *testing.T) {
 		t.Fatal(err)
 	}
 	w := httptest.NewRecorder()
-	if err := e.writeDocument(w, &shop{}, `<p>page</p>`); err != nil {
+	if err := e.writeDocument(context.Background(), w, e.layout, &shop{}, `<p>page</p>`); err != nil {
 		t.Fatal(err)
 	}
 	if want := `<title>My app</title><script defer src="/_live/live.js"></script></head><body><section class="card"><h2>My app</h2><p>page</p></section></body>`; !strings.Contains(w.Body.String(), want) {
 		t.Errorf("got\n%s\nwant\n%s", w.Body.String(), want)
 	}
 	w = httptest.NewRecorder()
-	if err := e.writeDocument(w, &appPage{}, `<p>page</p>`); err != nil || !strings.Contains(w.Body.String(), `<title>Pens</title>`) {
+	if err := e.writeDocument(context.Background(), w, e.layout, &appPage{}, `<p>page</p>`); err != nil || !strings.Contains(w.Body.String(), `<title>Pens</title>`) {
 		t.Errorf("the page's title reaches the kit's layout: %v\n%s", err, w.Body.String())
 	}
 	got, err := e.render(&taggedPage{})
@@ -289,3 +313,38 @@ func TestEmbeddedComponent(t *testing.T) {
 type taggedPage struct{}
 
 func (taggedPage) Template() string { return "tagged" }
+
+// UserLayout reads the request's context in Init, as a layout showing
+// who is signed in does.
+type UserLayout struct {
+	Layout
+	User     string
+	Children Node
+}
+
+type userKey struct{}
+
+func (l *UserLayout) Init(ctx context.Context) error {
+	l.User, _ = ctx.Value(userKey{}).(string)
+	return nil
+}
+
+var _ = Register[UserLayout]()
+
+func TestLayoutSeesTheRequest(t *testing.T) {
+	fsys := fstest.MapFS{
+		"shop.html":        {Data: []byte(`<p></p>`)},
+		"user_layout.html": {Data: []byte(`<html><body><b>{{.User}}</b>{{.Children}}</body></html>`)},
+	}
+	e, err := New(Config{Templates: fsys})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := httptest.NewRequest("GET", "/", nil)
+	r = r.WithContext(context.WithValue(r.Context(), userKey{}, "Ada"))
+	w := httptest.NewRecorder()
+	e.Page(func() any { return &shop{} }).ServeHTTP(w, r)
+	if !strings.Contains(w.Body.String(), "<b>Ada</b>") {
+		t.Errorf("the layout's Init has the request's context: %s", w.Body.String())
+	}
+}

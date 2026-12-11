@@ -13,7 +13,7 @@ import (
 // arguments, in order, and the ones that run code may return an error or
 // nothing:
 //
-//	page       Mount(ctx, r *http.Request) error   Template() string   Title() string
+//	page       Mount(ctx, r *http.Request) error   Template() string   Title() string   Layout() string
 //	component  Init(ctx) error   Mount(ctx) error   Update(ctx) error
 //
 // So Mount(), Mount(ctx), Mount(r) and Mount(ctx, r) error all work on a
@@ -35,6 +35,7 @@ var hooks = map[bool]map[string]hookSpec{
 		"Mount":    {params: []reflect.Type{ctxType, reqType}},
 		"Template": {result: stringType},
 		"Title":    {result: stringType},
+		"Layout":   {result: stringType},
 	},
 	false: { // components
 		"Init":   {params: []reflect.Type{ctxType}},
