@@ -129,6 +129,9 @@ func (c *compiler) islandCall(t *tagToken, ln int) (string, error) {
 	if name == "" {
 		return "", fmt.Errorf("%s:%d: <%s>: name the island, like <island:date-picker />", c.file, ln, t.name)
 	}
+	if err := c.checkIsland(strings.TrimPrefix(t.name, "island:"), t, ln); err != nil {
+		return "", err
+	}
 	args := []string{strconv.Quote(name)}
 	for _, a := range t.attrs {
 		switch {
