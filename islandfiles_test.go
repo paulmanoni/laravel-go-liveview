@@ -41,8 +41,6 @@ defineEmits<{ (e: 'update:size', n: number): void }>()
 		{"obj.vue", `<script setup>defineProps({ days: { type: Array, default: () => [] }, size: Number })</script>`,
 			true, []string{"days", "size"}, []string{}},
 		{"options.vue", `<script>export default { props: ["a"] }</script>`, false, []string{}, []string{}},
-		{"rate.svelte", `<script>let { max = 5, stars = $bindable(0), onsubmit } = $props();</script>`,
-			true, []string{"max", "onsubmit", "stars"}, []string{"stars"}},
 	}
 	for _, c := range cases {
 		f := readIslandFile(c.path, c.src)

@@ -8,13 +8,13 @@ import (
 	"strings"
 )
 
-// Island files. A *.jsx, *.tsx, *.vue or *.svelte file among the
+// Island files. A *.jsx, *.tsx or *.vue file among the
 // templates is an island: stars.jsx is <island:stars>. Go never runs it;
 // it reads the prop names the file declares, where it can, so a tag's
 // props, bind: and @events are checked when templates load.
 type islandFile struct {
 	path  string
-	kind  string // react, vue or svelte
+	kind  string // react or vue
 	known bool   // the props below were read; else only the name is checked
 
 	props  map[string]bool
@@ -22,7 +22,7 @@ type islandFile struct {
 	emits  map[string]bool // Vue events
 }
 
-var islandKinds = map[string]string{".jsx": "react", ".tsx": "react", ".vue": "vue", ".svelte": "svelte"}
+var islandKinds = map[string]string{".jsx": "react", ".tsx": "react", ".vue": "vue"}
 
 // islandTag is the tag name of an island file: DatePicker.vue and
 // date_picker.vue are date-picker.
@@ -32,17 +32,15 @@ func islandTag(p string) string {
 }
 
 var (
-	reVueProps   = regexp.MustCompile(`defineProps\s*(<\s*\{([^}]*)\}\s*>\s*\(\s*\)|\(\s*\[([^\]]*)\]\s*\)|\(\s*\{)`)
-	reVueModel   = regexp.MustCompile(`defineModel\s*(?:<[^>]*>)?\s*\(\s*(?:["']([\w-]+)["'])?`)
-	reVueEmits   = regexp.MustCompile(`defineEmits\s*(?:<([^>]*)>\s*\(\s*\)|\(\s*\[([^\]]*)\]\s*\))`)
-	reQuoted     = regexp.MustCompile(`["']([\w:-]+)["']`)
-	reTypeKeys   = regexp.MustCompile(`([A-Za-z_$][\w$]*)\??\s*:`)
-	reEmitType   = regexp.MustCompile(`\(\s*\w+\s*:\s*["']([\w:-]+)["']`)
-	reReactFn    = regexp.MustCompile(`export\s+default\s+function\s*\w*\s*\(\s*\{`)
-	reReactName  = regexp.MustCompile(`export\s+default\s+([A-Za-z_$][\w$]*)\s*;?`)
-	reSvelte     = regexp.MustCompile(`let\s*\{`)
-	reSvelteTail = regexp.MustCompile(`^\s*(?::[^=]*)?=\s*\$props\(\)`)
-	reIdent      = regexp.MustCompile(`^[A-Za-z_$][\w$]*$`)
+	reVueProps  = regexp.MustCompile(`defineProps\s*(<\s*\{([^}]*)\}\s*>\s*\(\s*\)|\(\s*\[([^\]]*)\]\s*\)|\(\s*\{)`)
+	reVueModel  = regexp.MustCompile(`defineModel\s*(?:<[^>]*>)?\s*\(\s*(?:["']([\w-]+)["'])?`)
+	reVueEmits  = regexp.MustCompile(`defineEmits\s*(?:<([^>]*)>\s*\(\s*\)|\(\s*\[([^\]]*)\]\s*\))`)
+	reQuoted    = regexp.MustCompile(`["']([\w:-]+)["']`)
+	reTypeKeys  = regexp.MustCompile(`([A-Za-z_$][\w$]*)\??\s*:`)
+	reEmitType  = regexp.MustCompile(`\(\s*\w+\s*:\s*["']([\w:-]+)["']`)
+	reReactFn   = regexp.MustCompile(`export\s+default\s+function\s*\w*\s*\(\s*\{`)
+	reReactName = regexp.MustCompile(`export\s+default\s+([A-Za-z_$][\w$]*)\s*;?`)
+	reIdent     = regexp.MustCompile(`^[A-Za-z_$][\w$]*$`)
 )
 
 func readIslandFile(p, src string) *islandFile {
@@ -52,8 +50,6 @@ func readIslandFile(p, src string) *islandFile {
 		f.readVue(src)
 	case "react":
 		f.readReact(src)
-	case "svelte":
-		f.readSvelte(src)
 	}
 	return f
 }
@@ -138,24 +134,6 @@ func (f *islandFile) readReact(src string) {
 				f.models[name] = true
 			}
 		}
-	}
-}
-
-func (f *islandFile) readSvelte(src string) {
-	for _, m := range reSvelte.FindAllStringIndex(src, -1) {
-		keys, end, ok := patternKeysEnd(src[m[1]:])
-		if !ok || !reSvelteTail.MatchString(src[m[1]+end:]) {
-			continue
-		}
-		f.known = true
-		body := src[m[1] : m[1]+end]
-		for _, k := range keys {
-			f.props[k] = true
-			if regexp.MustCompile(`\b` + regexp.QuoteMeta(k) + `\s*=\s*\$bindable\(`).MatchString(body) {
-				f.models[k] = true
-			}
-		}
-		return
 	}
 }
 
@@ -321,8 +299,6 @@ func writeBackHint(kind, prop string) string {
 	switch kind {
 	case "vue":
 		return fmt.Sprintf("declare defineModel(%q)", prop)
-	case "svelte":
-		return fmt.Sprintf("declare %s = $bindable()", prop)
 	}
 	return fmt.Sprintf("take the props %s and on%sChange", prop, pascal(prop))
 }
@@ -331,8 +307,6 @@ func eventHint(kind, ev string) string {
 	switch kind {
 	case "vue":
 		return fmt.Sprintf("emit %q (defineEmits) or prop on%s", ev, pascal(ev))
-	case "svelte":
-		return fmt.Sprintf("prop on%s", strings.ToLower(ev))
 	}
 	return "prop on" + pascal(ev)
 }
