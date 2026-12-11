@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"net/url"
 	"reflect"
 	"sort"
 	"strings"
@@ -14,6 +15,7 @@ import (
 // nothing:
 //
 //	page       Mount(ctx, r *http.Request) error   Connected(ctx) error
+//	           HandleParams(ctx, u *url.URL) error
 //	           Template() string   Title() string   Layout() string
 //	component  Init(ctx) error   Mount(ctx) error   Update(ctx) error
 //
@@ -27,6 +29,7 @@ type hookSpec struct {
 
 var (
 	reqType    = reflect.TypeFor[*http.Request]()
+	urlType    = reflect.TypeFor[*url.URL]()
 	errorType  = reflect.TypeFor[error]()
 	stringType = reflect.TypeFor[string]()
 )
@@ -38,6 +41,9 @@ var hooks = map[bool]map[string]hookSpec{
 		"Title":     {result: stringType},
 		"Layout":    {result: stringType},
 		"Connected": {params: []reflect.Type{ctxType}},
+		// HandleParams runs after Mount and on every patch: the page's
+		// URL changed, the page stays.
+		"HandleParams": {params: []reflect.Type{ctxType, urlType}},
 	},
 	false: { // components
 		"Init":   {params: []reflect.Type{ctxType}},
@@ -134,6 +140,12 @@ func callHook(v reflect.Value, name string, ctx context.Context, r *http.Request
 			args[i] = reflect.ValueOf(&ctx).Elem()
 		case reqType:
 			args[i] = reflect.ValueOf(r)
+		case urlType:
+			var u *url.URL
+			if r != nil {
+				u = r.URL
+			}
+			args[i] = reflect.ValueOf(u)
 		default:
 			return fmt.Errorf("live: %s.%s takes a %s", typeLabel(v.Type()), name, mt.In(i))
 		}

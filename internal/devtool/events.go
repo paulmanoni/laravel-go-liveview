@@ -54,6 +54,14 @@ func (s *lsp) eventCompletion(uri, text string, off int, pos position) ([]map[st
 			i--
 		}
 		partial := text[i:off]
+		if len(partial) >= 2 && strings.HasPrefix("lv-navigate", partial) {
+			r := rng{offsetPos(text, i), pos}
+			return []map[string]any{{
+				"label": "lv-navigate", "kind": 10, "detail": "navigate without a page load",
+				"documentation": "Links and GET forms inside move without a page load: a patch to the same path (HandleParams runs), else the other live page swapped in. \"replace\" replaces the history entry; \"off\" opts out.",
+				"textEdit":      map[string]any{"range": r, "newText": "lv-navigate"},
+			}}, true
+		}
 		if !strings.HasPrefix(partial, "@") {
 			return nil, false
 		}

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net/http"
 	"os"
 	"reflect"
 	"strconv"
@@ -37,6 +38,18 @@ type Session struct {
 	byCID   map[string]string     // DOM id -> path
 	nextC   int
 	joined  bool // a browser has joined: Connected has run
+
+	v   int           // the version of the trees the browser holds after the last reply
+	req *http.Request // the page's request, for patches
+	tr  string        // the transport the page starts with
+
+	hmu       sync.Mutex  // HTTP messages run one at a time
+	lastRef   int         // the last HTTP message's ref
+	lastReply []serverMsg // and its reply, sent again for a retry
+
+	outMu  sync.Mutex
+	out    []serverMsg   // messages for the browser outside a reply (SSE, poll)
+	outSig chan struct{} // signalled when out grows
 }
 
 // Command is a client-side command a handler pushes with Push.
@@ -56,6 +69,13 @@ type Patch struct {
 	JS []Command `json:"js,omitempty"`
 	// Error is the visitor-safe text of a failed event.
 	Error string `json:"error,omitempty"`
+	// V is the version of the trees after this patch, Base the version
+	// it changes: a browser holding another version asks for a resync.
+	// A full render has no Base.
+	V    int `json:"v,omitempty"`
+	Base int `json:"base,omitempty"`
+	// URL is the page's new address after a patch.
+	URL string `json:"url,omitempty"`
 }
 
 type sessionKey struct{}
@@ -64,7 +84,7 @@ func newSession(e *Engine, page any) (*Session, error) {
 	if reflect.TypeOf(page).Kind() != reflect.Pointer {
 		return nil, fmt.Errorf("page %T must be a pointer", page)
 	}
-	return &Session{e: e, id: newID(), page: page, comps: map[string]*liveEntry{}, streams: map[*streamCore]bool{}, byCID: map[string]string{}, sh: newShadow(&e.statics)}, nil
+	return &Session{e: e, id: newID(), page: page, comps: map[string]*liveEntry{}, streams: map[*streamCore]bool{}, byCID: map[string]string{}, sh: newShadow(&e.statics), outSig: make(chan struct{}, 1)}, nil
 }
 
 // ID is the session's id, written into the page's root element.
@@ -80,6 +100,7 @@ func (s *Session) renderRoot(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	s.tr = s.e.transportFor(s)
 	return s.wrap(stripMarkers(out)), nil
 }
 
@@ -113,7 +134,11 @@ func (s *Session) send(insts map[string]*tframe, order []string) []TreeEntry {
 }
 
 func (s *Session) wrap(html string) string {
-	return `<div data-lv-root data-lv-session="` + s.id + `">` + html + `</div>`
+	tr := ""
+	if s.tr != "" {
+		tr = ` data-lv-transport="` + s.tr + `"`
+	}
+	return `<div data-lv-root data-lv-session="` + s.id + `"` + tr + `>` + html + `</div>`
 }
 
 // Push queues a client command from inside an event handler.
@@ -201,7 +226,17 @@ func (s *Session) ComponentEvent(ctx context.Context, cid, name string, args map
 	if err != nil {
 		return Patch{Error: s.e.errorText(err), JS: s.js}
 	}
-	return Patch{Trees: trees, JS: s.js}
+	return s.stamp(Patch{Trees: trees, JS: s.js})
+}
+
+// stamp versions a patch of changes; s.mu is held.
+func (s *Session) stamp(p Patch) Patch {
+	if len(p.Trees) > 0 {
+		p.Base = s.v
+		s.v++
+		p.V = s.v
+	}
+	return p
 }
 
 // connected runs the page's Connected hook the first time a browser
@@ -226,7 +261,7 @@ func (s *Session) connected(ctx context.Context) (Patch, bool) {
 	if err != nil {
 		return Patch{Error: s.e.errorText(err), JS: s.js}, true
 	}
-	return Patch{Trees: trees, JS: s.js}, true
+	return s.stamp(Patch{Trees: trees, JS: s.js}), true
 }
 
 // update renders the live component at path (the page for a nil entry)
@@ -361,7 +396,8 @@ func (s *Session) RenderContext(ctx context.Context) Patch {
 	insts, order := pageTrees(out)
 	trees := s.sh.entries(insts, order)
 	s.streamsSent()
-	return Patch{Trees: trees}
+	s.v++
+	return Patch{Trees: trees, V: s.v}
 }
 
 var (
@@ -430,7 +466,7 @@ func isHandler(mt reflect.Type) bool {
 		(mt.NumOut() == 0 || mt.NumOut() == 1 && mt.Out(0) == errType)
 }
 
-var reservedMethods = map[string]bool{"Mount": true, "Update": true, "Init": true, "Template": true, "Title": true}
+var reservedMethods = map[string]bool{"Mount": true, "Update": true, "Init": true, "Template": true, "Title": true, "Connected": true, "HandleParams": true}
 
 // NoHandlerError is an event naming no handler of the page.
 type NoHandlerError struct{ Name, Page string }

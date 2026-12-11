@@ -15,18 +15,21 @@ edge case, by topic.
 - [Editor support](#editor-support-vs-code)
 - [Config](#config)
 - [Event options](#event-options)
+- [Navigation](#navigation)
 - [Component rules](#component-rules)
 - [Layouts](#layouts)
 - [Component script rules](#component-script-rules)
 - [Performance](#performance)
 - [Browser and reconnects](#browser-and-reconnects)
+- [Transports](#transports)
 
 ## How it works
 
 1. **First request.** The page renders to plain HTML, so it works and can
    be indexed before any JavaScript runs.
-2. **Connect.** The client script opens a websocket and joins the page's
-   session, which holds your struct.
+2. **Connect.** The client script joins the page's session, which holds
+   your struct: over HTTP, server-sent events or a websocket, picked by
+   what the page uses (see [Transports](#transports)).
 3. **Event.** `@click="Add(1)"` sends the event. The server calls
    `Add(ctx, 1)`, renders again and sends only the values that changed.
    The browser patches the DOM in place.
@@ -36,6 +39,7 @@ the error:
 
 ```go
 func (c *Counter) Mount(ctx context.Context, r *http.Request) error // before the first render
+func (c *Counter) HandleParams(ctx context.Context, u *url.URL) error // after Mount, and on each patch
 func (c *Counter) Title() string                                     // the page's <title>
 func (c *Counter) Template() string                                  // template name; default "counter"
 ```
@@ -486,6 +490,8 @@ Other editors can run `live lsp` as an HTML language server.
 | `Dev` | false | re-parses templates on every render and shows full errors |
 | `Owner` | none | ties a page's socket to whoever rendered it (the Laravel package sets it to the session and user) |
 | `NoTracking` | false | turns off skipping unchanged parts (see Performance) |
+| `Transport` | by use | pins `"websocket"`, `"sse"` or `"http"` (see Transports) |
+| `SameRoute` | same path | `func(a, b *url.URL) bool`: which addresses patch instead of navigate |
 
 ## Event options
 
@@ -501,8 +507,39 @@ Other editors can run `live lsp` as an HTML language server.
   You can chain several, then a handler:
   `@click="js.hide('#menu'); Save"`.
 - `live.Push(ctx, live.Command{...})` runs the same commands from a handler.
+  `live.PushPatch(ctx, url)` and `live.PushNavigate(ctx, url)` move like an
+  `lv-navigate` link (see [Navigation](#navigation)).
 - While an event is in flight, its element has `aria-busy="true"` and the
   `lv-busy` class.
+
+## Navigation
+
+Put `lv-navigate` on a link, a GET form or any element around them, such
+as the layout's `<body>`, and moving between pages needs no page load:
+
+```html
+<nav lv-navigate>
+  <a href="/users?page={{.Next}}">Next</a>   <!-- same page: a patch -->
+  <a href="/orders">Orders</a>              <!-- another live page: swapped in -->
+</nav>
+```
+
+```go
+func (p *Users) HandleParams(u *url.URL) { p.Page, _ = strconv.Atoi(u.Query().Get("page")) }
+```
+
+- **Patch:** an address with the page's path keeps the page and its
+  state. `HandleParams` runs (`Mount` again if there is none), and only
+  what changed is sent. The address changes once the reply is applied.
+- **Navigate:** another live page that loads no script or style this one
+  lacks is fetched and its body swapped in; its route's middleware runs as
+  on any request. Anything else is a full load.
+- Back and forward work, and restore the scroll position.
+  `lv-navigate="replace"` replaces the history entry; `lv-navigate="off"`
+  opts a link out. Modified clicks, `target` and `download` keep the
+  browser's behaviour.
+- While a navigate takes over 150 ms, `<html>` has the `lv-navigating`
+  class and a 2px `.lv-progress` bar shows.
 
 ## Loading after the first paint
 
@@ -693,3 +730,26 @@ These are measured on a 1,000-row table where one cell changes.
   keeps the session for `Config.SessionTTL` and sends every tree as it now
   is. Events made while offline are sent after the client rejoins. If the
   session is gone, after a server restart for example, the page reloads.
+
+## Transports
+
+Every transport carries the same messages and the same diffs; the server
+keeps what the browser holds, and versions on each patch let the browser
+ask for every tree again if a reply went missing.
+
+| The page has | Transport |
+|---|---|
+| live components | websocket; if it can't open, SSE, retrying the websocket in the background |
+| a `Connected` hook | SSE for what the server sends unasked, HTTP POST for events |
+| neither | HTTP POST: each event's reply carries its diff |
+
+- `Config.Transport` pins one. A proxy that holds back server-sent events
+  falls back to long polling.
+- Messages go one at a time. A POST that fails is sent again with its
+  ref, and the server answers it from its last reply instead of running
+  the handler twice.
+- POSTs need a same-origin `Origin` and a JSON body, and pass the same
+  owner check as the socket. The client sends the `XSRF-TOKEN` cookie as
+  `X-XSRF-TOKEN`, as Axios does.
+- Runtime serves them under `Prefix`: `POST /s/{id}`, `GET /s/{id}/events`
+  and `GET /s/{id}/poll`.
