@@ -376,23 +376,28 @@ func (c *compiler) compileAt(file, src string, offset int) (string, error) {
 			if err != nil {
 				return "", fmt.Errorf("%s:%d: %v", c.file, line(file, offset+i), err)
 			}
-			end := tag.end
 			if !tag.selfClosing {
-				close, after, err := findClose(src, tag.end, tag.name)
-				if err != nil {
+				// The children are the fallback shown until it mounts.
+				if _, _, err := findClose(src, tag.end, tag.name); err != nil {
 					return "", fmt.Errorf("%s:%d: <%s>: %v", c.file, line(file, offset+i), tag.name, err)
 				}
-				if strings.TrimSpace(src[tag.end:close]) != "" {
-					return "", fmt.Errorf("%s:%d: <%s>: an island renders in the browser and takes no children; write <%s … />", c.file, line(file, offset+i), tag.name, tag.name)
-				}
-				end = after
 			}
 			call, err := c.islandCall(tag, line(file, offset+i))
 			if err != nil {
 				return "", err
 			}
+			if !tag.selfClosing {
+				call = strings.Replace(call, "{{island ", "{{lvIsland ", 1)
+			}
 			out.WriteString(call)
-			i = end
+			i = tag.end
+		case strings.HasPrefix(src[i:], "</island:"):
+			k := strings.IndexByte(src[i:], '>')
+			if k < 0 {
+				return "", fmt.Errorf("%s:%d: unclosed </island:…>", c.file, line(file, offset+i))
+			}
+			out.WriteString("</div>")
+			i += k + 1
 		case strings.HasPrefix(src[i:], "<x-"):
 			tag, err := readTag(src, i)
 			if err != nil {

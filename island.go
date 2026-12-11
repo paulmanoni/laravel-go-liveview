@@ -30,22 +30,38 @@ type Handler struct{ Name string }
 // the island, into a field tagged `live:"client"`; an event prop is a
 // function that sends the named event.
 func island(name string, kv ...any) (template.HTML, error) {
+	open, err := islandOpen(name, kv...)
+	if err != nil {
+		return "", err
+	}
+	return open + "</div>", nil
+}
+
+// islandOpen is an island's opening tag: <island:x>fallback</island:x>
+// writes the fallback the server renders until the island mounts, then
+// </div>. $load, $class and $style are the tag's own attributes.
+func islandOpen(name string, kv ...any) (template.HTML, error) {
 	if len(kv)%2 != 0 {
 		return "", fmt.Errorf("live: island %q: props come in name, value pairs", name)
 	}
 	props := map[string]any{}
 	binds := map[string]string{}
 	events := map[string]string{}
-	scope := ""
+	scope, own := "", ""
 	for i := 0; i < len(kv); i += 2 {
 		k, ok := kv[i].(string)
 		if !ok {
 			return "", fmt.Errorf("live: island %q: prop name %v is not a string", name, kv[i])
 		}
-		if k == "$scope" {
+		switch k {
+		case "$scope":
 			if sc, ok := kv[i+1].(string); ok {
 				scope = ` lv-scope="` + template.HTMLEscapeString(sc) + `"`
 			}
+			continue
+		case "$load", "$class", "$style":
+			attr := map[string]string{"$load": "data-lv-load", "$class": "class", "$style": "style"}[k]
+			own += ` ` + attr + `="` + template.HTMLEscapeString(fmt.Sprint(kv[i+1])) + `"`
 			continue
 		}
 		switch v := kv[i+1].(type) {
@@ -66,7 +82,7 @@ func island(name string, kv ...any) (template.HTML, error) {
 		return ` ` + k + `="` + template.HTMLEscapeString(string(b)) + `"`, nil
 	}
 	var sb strings.Builder
-	sb.WriteString(`<div lv-ignore data-lv-island="` + template.HTMLEscapeString(name) + `"` + scope)
+	sb.WriteString(`<div lv-ignore data-lv-island="` + template.HTMLEscapeString(name) + `"` + scope + own)
 	for _, a := range []struct {
 		k string
 		v any
@@ -77,7 +93,7 @@ func island(name string, kv ...any) (template.HTML, error) {
 		}
 		sb.WriteString(s)
 	}
-	sb.WriteString(`></div>`)
+	sb.WriteString(`>`)
 	return template.HTML(sb.String()), nil
 }
 
@@ -139,6 +155,13 @@ func (c *compiler) islandCall(t *tagToken, ln int) (string, error) {
 			}
 			c.handlers = append(c.handlers, handlerUse{name: handler, nargs: -1, file: c.file, line: ln})
 			args = append(args, strconv.Quote("on"+pascal(ev)), "(event "+strconv.Quote(handler)+")")
+		case a.name == "load":
+			if a.value != "eager" && a.value != "visible" && a.value != "idle" {
+				return "", fmt.Errorf("%s:%d: <%s load=%q>: load is eager, visible or idle", c.file, ln, t.name, a.value)
+			}
+			args = append(args, strconv.Quote("$load"), strconv.Quote(a.value))
+		case a.name == "class" || a.name == "style":
+			args = append(args, strconv.Quote("$"+a.name), interpolate(a.value))
 		case !a.hasValue:
 			args = append(args, strconv.Quote(a.name), "true")
 		default:
