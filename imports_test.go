@@ -348,3 +348,16 @@ func TestLayoutSeesTheRequest(t *testing.T) {
 		t.Errorf("the layout's Init has the request's context: %s", w.Body.String())
 	}
 }
+
+type OrderEdit struct{ ID int }
+
+func TestSnakeCasePageTemplate(t *testing.T) {
+	e, err := New(Config{Templates: fstest.MapFS{"admin/order_edit.html": {Data: []byte(`<p>order {{.ID}}</p>`)}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := e.render(&OrderEdit{ID: 7})
+	if err != nil || !strings.Contains(got, "<p>order 7</p>") {
+		t.Errorf("OrderEdit renders order_edit.html: %v %s", err, got)
+	}
+}

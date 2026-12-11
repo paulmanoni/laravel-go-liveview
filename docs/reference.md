@@ -512,7 +512,8 @@ Other editors can run `live lsp` as an HTML language server.
   content uses the imports of the file it's written in. An `<x-card>` tag
   is an error that names the import to add.
 - A page file without `{{define}}` is the template of the page it's named
-  after, so `counter.html` belongs to `Counter`. Other top-level templates
+  after, so `counter.html` belongs to `Counter` and `order_edit.html` to
+  `OrderEdit`. Other top-level templates
   are pages too.
 - A live component's template is one element. DOM events on its tag
   (`@click`) are refused, because they belong inside its template. Events

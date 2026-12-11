@@ -214,6 +214,33 @@ func (e *Engine) templates() (*template.Template, error) {
 	return e.tmpl, nil
 }
 
+// templateOf is the template a page renders: templateName, or for a
+// struct like OrderShow without an ordershow.html, order_show.html.
+func (e *Engine) templateOf(t *template.Template, page any) string {
+	n := templateName(page)
+	if _, ok := page.(Templater); ok || t == nil {
+		return n
+	}
+	e.brokenMu.Lock()
+	_, broken := e.broken[n]
+	e.brokenMu.Unlock()
+	if broken || t.Lookup(n) != nil {
+		return n
+	}
+	rt := reflect.TypeOf(page)
+	for rt.Kind() == reflect.Pointer {
+		rt = rt.Elem()
+	}
+	snake := strings.ReplaceAll(kebab(rt.Name()), "-", "_")
+	e.brokenMu.Lock()
+	_, broken = e.broken[snake]
+	e.brokenMu.Unlock()
+	if broken || t.Lookup(snake) != nil {
+		return snake
+	}
+	return n
+}
+
 // templateName is the template a page renders.
 func templateName(page any) string {
 	if t, ok := page.(Templater); ok {
@@ -240,7 +267,7 @@ func (e *Engine) renderPage(ctx context.Context, s *Session, page any) (string, 
 		return "", err
 	}
 	r := &renderPass{ctx: ctx, s: s, seen: map[string]bool{}, count: map[string]int{}}
-	html, err := e.execute(t, r, templateName(page), page, "", "")
+	html, err := e.execute(t, r, e.templateOf(t, page), page, "", "")
 	if err != nil {
 		return "", err
 	}
@@ -506,13 +533,18 @@ func newID() string {
 // checkHandlers checks the @event handlers a page's template file names
 // against the page's methods.
 func (e *Engine) checkHandlers(page any) error {
+	t, err := e.templates()
+	if err != nil {
+		return err
+	}
+	name := e.templateOf(t, page)
 	e.brokenMu.Lock()
-	err := e.broken[templateName(page)]
+	err = e.broken[name]
 	e.brokenMu.Unlock()
 	if err != nil {
 		return err
 	}
-	return checkUses(reflect.TypeOf(page), e.handlers[templateName(page)+".html"])
+	return checkUses(reflect.TypeOf(page), e.handlers[name+".html"])
 }
 
 // checkUses checks a template's handler and bind uses against pt, a
