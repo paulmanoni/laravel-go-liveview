@@ -296,6 +296,9 @@ func (s *lsp) completion(p docPos) any {
 	if items, ok := s.setupCompletion(p.TextDocument.URI, text, off); ok {
 		return items
 	}
+	if ts, ok := s.templateNameCompletion(p.TextDocument.URI, text, off); ok {
+		return ts
+	}
 	if fs, ok := s.fieldCompletion(p.TextDocument.URI, text, off); ok {
 		if fs == nil {
 			fs = items

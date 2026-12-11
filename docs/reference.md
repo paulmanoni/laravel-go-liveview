@@ -412,6 +412,15 @@ laravel live:dev
 - `livelaravel.Request(ctx)` returns the framework request, with its
   session and user. A page's socket only joins from the browser session,
   and signed-in user, that rendered it.
+- Templates have the framework's view helpers, as its own views do:
+  `{{route "orders.show" "order" .ID}}`, `{{url "/about"}}`,
+  `{{csrfField}}`, `{{old "name" .Name}}`, `{{error "name"}}`,
+  `{{if auth}}`, `{{with user}}`, `{{if can (updatePost .)}}`,
+  `{{feature "billing_v2"}}`, `{{.Name | upper}}`, `{{date "Jan 2" .At}}`,
+  `{{forHumans .At}}` and the list helpers. They read the page's request
+  on the first render and the socket's on events, as do `{{head "Orders"}}`
+  and `{{dump .Order}}` (with `APP_DEBUG`). Live's own `json` and `list`
+  stay; `shared` is left out. Your `Funcs` win.
 - `APP_DEBUG` turns on template reloading and full error text.
 - `go run ./laravel/example serve` runs the example. It needs an `APP_KEY`;
   then open `http://localhost:8000`.
@@ -464,7 +473,9 @@ Other editors can run `live lsp` as an HTML language server.
 | Field | Default | Meaning |
 |---|---|---|
 | `Templates` | required | an `fs.FS`; every `*.html` file is parsed |
-| `Funcs` | none | extra template functions |
+| `Funcs` | none | extra template functions; they win over the two below |
+| `PureFuncs` | none | functions whose result depends on their arguments only: a part calling them is still skipped while its values don't change |
+| `ContextFuncs` | none | `func(ctx) template.FuncMap`: functions that need the render's context (the page's request, or the socket's on events) |
 | `Layout` | the one component embedding `live.Layout`, else a minimal document | the component that wraps a page on its first render (see below) |
 | `Prefix` | `/_live` | where `Runtime()` is mounted |
 | `SessionTTL` | 1 minute | how long a session waits for its browser to join, or to rejoin |
@@ -545,10 +556,21 @@ It doesn't run again when a dropped connection rejoins.
   ints and iterator funcs, `{{- trim -}}`, comments, and literal braces
   for Vue (`` {{`{{ x }}`}} ``). A `<Tag>` inside an action, a
   `<script>`, a `<style>` or a `<textarea>` is not a component.
-- A partial may hold components and `@events` when it is called with the
-  page's or component's own dot (`{{template "nav" .}}`). Called with
-  another dot, as `{{template "row" .}}` inside a `{{range}}`, events
-  work but a component in it is an error: make the partial a component.
+- A partial called with any dot (`{{template "row" .}}` inside a
+  `{{range}}`) may hold components, slots, `@events` and the context
+  functions; its `.` and `$` are the call's data, as in Go. A component's
+  template may hold `{{define}}`s and `{{block}}`s too, and a prop takes
+  any pipeline (`:items="slice .Rows 0 3"`).
+- A page in a folder also answers to its dotted path, as the framework's
+  views do: `{{template "posts.teaser" .}}` renders `posts/teaser.html`.
+  `dict` passes several values: `(dict "Post" . "Compact" true)`.
+  `{{dump .}}` writes a value as Go does, with `Config.Dev` only.
+- Field typos are caught when the templates load: `{{.Titel}}` in a
+  page's or a component's template (on its own dot or `$`) is
+  "OrderShow has no field or method Titel (did you mean Title?)". With
+  `Config.Dev` it stops the app; without it, it is logged as a warning.
+  Paths through maps, interfaces and `{{range}}`/`{{with}}` bodies are
+  left to the render.
 - A live component's template is one element. DOM events on its tag
   (`@click`) are refused, because they belong inside its template. Events
   in slot content still go to the caller.

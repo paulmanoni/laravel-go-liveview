@@ -50,8 +50,23 @@ type Config struct {
 	// Templates holds the pages' templates; every *.html file is parsed.
 	Templates fs.FS
 
-	// Funcs are added to the templates' function map.
+	// Funcs are added to the templates' function map. A part of a page
+	// that calls one runs on every render (see PureFuncs).
 	Funcs template.FuncMap
+
+	// PureFuncs are added like Funcs, for functions whose result depends
+	// on their arguments only, such as formatting: a part that calls
+	// them is still skipped while its values don't change.
+	PureFuncs template.FuncMap
+
+	// ContextFuncs makes functions that need the render's context, such
+	// as a CSRF token or the signed-in user: a render calls them as
+	// ContextFuncs(ctx) returns them, with the page request's context on
+	// the first render and the socket's on events. Where a template
+	// can't tell its render (a {{template}} called with another dot than
+	// the page's or component's), they get context.Background(). Funcs
+	// win over PureFuncs and ContextFuncs of the same name.
+	ContextFuncs func(ctx context.Context) template.FuncMap
 
 	// Layout names the component that wraps a page on its first render,
 	// like "AppLayout": one embedding live.Layout. Empty uses the one
@@ -162,7 +177,7 @@ func New(cfg Config) (*Engine, error) {
 }
 
 func (e *Engine) parse() (*template.Template, error) {
-	t, handlers, scripts, broken, err := loadTemplates(e.cfg.Templates, !e.cfg.NoTracking, e.cfg.Vite, e.cfg.Funcs)
+	t, handlers, scripts, broken, err := loadTemplates(e.cfg.Templates, !e.cfg.NoTracking, e.cfg.Vite, funcOptions{funcs: e.cfg.Funcs, pure: e.cfg.PureFuncs, context: e.cfg.ContextFuncs, dev: e.cfg.Dev})
 	if err != nil {
 		return nil, err
 	}
@@ -199,10 +214,28 @@ var builtinFuncs = template.FuncMap{
 	"lvProps":  setupProps,
 	"bind":     func(field string, v any) Bound { return Bound{Field: field, Value: v} },
 	"list":     func(v ...any) []any { return v },
+	"dict":     dict,
 	"event":    func(name string) Handler { return Handler{Name: name} },
 	"stream":   streamItems,
 	"lvStream": lvStream,
 	"lvBroken": func(msg string) (string, error) { return "", errors.New(msg) },
+}
+
+// dict makes a map of names and values, to pass several to a
+// {{template}}: (dict "Post" . "Compact" true).
+func dict(pairs ...any) (map[string]any, error) {
+	if len(pairs)%2 != 0 {
+		return nil, fmt.Errorf("dict takes names and values in pairs, but has %d arguments", len(pairs))
+	}
+	m := make(map[string]any, len(pairs)/2)
+	for i := 0; i < len(pairs); i += 2 {
+		name, ok := pairs[i].(string)
+		if !ok {
+			return nil, fmt.Errorf("dict's argument %d is a name, so it must be a string, not %T", i+1, pairs[i])
+		}
+		m[name] = pairs[i+1]
+	}
+	return m, nil
 }
 
 func (e *Engine) templates() (*template.Template, error) {
@@ -544,7 +577,13 @@ func (e *Engine) checkHandlers(page any) error {
 	if err != nil {
 		return err
 	}
-	return checkUses(reflect.TypeOf(page), e.handlers[name+".html"])
+	if err := checkUses(reflect.TypeOf(page), e.handlers[name+".html"]); err != nil {
+		return err
+	}
+	if tt := t.Lookup(name); tt != nil && tt.Tree != nil {
+		return fieldProblem(checkFields(tt.Tree, reflect.TypeOf(page)), e.cfg.Dev)
+	}
+	return nil
 }
 
 // checkUses checks a template's handler and bind uses against pt, a

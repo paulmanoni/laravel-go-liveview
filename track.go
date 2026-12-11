@@ -82,7 +82,7 @@ var pure = map[string]bool{
 	"and": true, "or": true, "not": true, "len": true, "index": true, "slice": true,
 	"eq": true, "ne": true, "lt": true, "le": true, "gt": true, "ge": true,
 	"print": true, "printf": true, "println": true, "html": true, "js": true, "urlquery": true,
-	"json": true, "list": true, "bind": true, "event": true,
+	"json": true, "list": true, "dict": true, "dump": true, "bind": true, "event": true,
 }
 
 // reads walks a part's nodes for what it reads. ok is false when the part
@@ -92,8 +92,9 @@ type reader struct {
 	vars     []string        // outside variables read, by first use
 	declared map[string]bool // variables the part declares
 	ok       bool
-	ranges   int  // ranges the walk is inside
-	brk      bool // a break of the range around the part
+	pure     map[string]bool // the engine's pure functions besides the built-in ones
+	ranges   int             // ranges the walk is inside
+	brk      bool            // a break of the range around the part
 }
 
 func (rd *reader) use(base byte, name string, path []string) {
@@ -168,7 +169,7 @@ func (rd *reader) node(n parse.Node, dot bool) {
 	case *parse.ChainNode:
 		rd.node(n.Node, dot) // its fields read into that value, hashed whole
 	case *parse.IdentifierNode:
-		if !pure[n.Ident] && !strings.HasPrefix(n.Ident, "_html_template_") {
+		if !pure[n.Ident] && !rd.pure[n.Ident] && !strings.HasPrefix(n.Ident, "_html_template_") {
 			rd.ok = false
 		}
 	default: // a template call, or anything new
@@ -193,8 +194,8 @@ func (rd *reader) pipe(p *parse.PipeNode, dot bool) {
 	}
 }
 
-func readsOf(nodes []parse.Node, declared []string) (*reader, bool) {
-	rd := &reader{declared: map[string]bool{}, ok: true}
+func (tr tracker) readsOf(nodes []parse.Node, declared []string) (*reader, bool) {
+	rd := &reader{declared: map[string]bool{}, ok: true, pure: tr.pure}
 	for _, d := range declared {
 		rd.declared[d] = true
 	}
@@ -237,9 +238,13 @@ func wrapper(id int, vars []string, body []parse.Node) []parse.Node {
 	return []parse.Node{n}
 }
 
+// tracker wraps the parts of an engine's templates; pure is the engine's
+// own pure functions (Config.PureFuncs).
+type tracker struct{ pure map[string]bool }
+
 // track wraps the parts of a marked list that change tracking can skip.
 // It runs after markList, on lists outside any range body.
-func track(l *parse.ListNode) {
+func (tr tracker) track(l *parse.ListNode) {
 	if l == nil {
 		return
 	}
@@ -250,16 +255,16 @@ func track(l *parse.ListNode) {
 		if t, ok := n.(*parse.TextNode); ok && string(t.Text) == mBlock && i+2 < len(l.Nodes) {
 			blk := l.Nodes[i+1]
 			out = append(out, n)
-			if rd, ok := readsOf([]parse.Node{blk}, nil); ok {
+			if rd, ok := tr.readsOf([]parse.Node{blk}, nil); ok {
 				id := addPart(partInfo{reads: rd.reads, parent: -1}, []parse.Node{blk})
 				if r, isRange := blk.(*parse.RangeNode); isRange {
-					trackItems(r, id)
+					tr.trackItems(r, id)
 				} else {
-					trackInner(blk)
+					tr.trackInner(blk)
 				}
 				out = append(out, wrapper(id, rd.vars, []parse.Node{blk})...)
 			} else {
-				trackInner(blk)
+				tr.trackInner(blk)
 				out = append(out, blk)
 			}
 			out = append(out, l.Nodes[i+2])
@@ -272,22 +277,22 @@ func track(l *parse.ListNode) {
 }
 
 // trackInner tracks inside an if or with that isn't tracked whole.
-func trackInner(n parse.Node) {
+func (tr tracker) trackInner(n parse.Node) {
 	switch n := n.(type) {
 	case *parse.IfNode:
-		track(n.List)
-		track(n.ElseList)
+		tr.track(n.List)
+		tr.track(n.ElseList)
 	case *parse.WithNode:
-		track(n.List)
-		track(n.ElseList)
+		tr.track(n.List)
+		tr.track(n.ElseList)
 	case *parse.RangeNode:
-		track(n.ElseList)
+		tr.track(n.ElseList)
 	}
 }
 
 // trackItems wraps each iteration of a tracked range: its body sits
 // between mItem and mItemEnd.
-func trackItems(r *parse.RangeNode, parent int) {
+func (tr tracker) trackItems(r *parse.RangeNode, parent int) {
 	l := r.List
 	if l == nil || len(l.Nodes) < 2 {
 		return
@@ -295,9 +300,9 @@ func trackItems(r *parse.RangeNode, parent int) {
 	body := l.Nodes[1 : len(l.Nodes)-1]
 	// The range's own variables are outside the item: passed like any other.
 	// A kept item doesn't run, so it can't break the range.
-	rd, ok := readsOf(body, nil)
+	rd, ok := tr.readsOf(body, nil)
 	if !ok || rd.brk {
-		track(r.ElseList)
+		tr.track(r.ElseList)
 		return
 	}
 	id := addPart(partInfo{reads: rd.reads, parent: parent}, body)
@@ -305,7 +310,7 @@ func trackItems(r *parse.RangeNode, parent int) {
 	nodes = append(nodes, wrapper(id, rd.vars, append([]parse.Node(nil), body...))...)
 	nodes = append(nodes, l.Nodes[len(l.Nodes)-1])
 	l.Nodes = nodes
-	track(r.ElseList)
+	tr.track(r.ElseList)
 }
 
 // lvSkip is a part's check: a keep marker when the browser holds the part

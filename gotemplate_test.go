@@ -2,6 +2,7 @@ package live
 
 import (
 	"context"
+	"html/template"
 	"iter"
 	"strings"
 	"testing"
@@ -128,19 +129,97 @@ func TestGoTemplateFeatures(t *testing.T) {
 	}
 }
 
-// A component in a partial called with another dot has no live page to
-// belong to: the error says what to do.
-func TestComponentInForeignPartial(t *testing.T) {
+// A partial called with any dot may hold components, slots, events and
+// context functions; its . and $ are the call's data, as in Go.
+func TestComponentsInAnyPartial(t *testing.T) {
 	fsys := fstest.MapFS{
-		"orders.html":               {Data: []byte(`<script setup>import TplPanel from "./components/tpl_panel"</script>{{range .Rows}}{{template "rowp" .}}{{end}}{{define "rowp"}}<TplPanel :heading=".Name">x</TplPanel>{{end}}`)},
-		"components/tpl_panel.html": {Data: []byte(`<section>{{.Heading}}</section>`)},
+		"orders.html": {Data: []byte(`<script setup>import TplPanel from "./components/tpl_panel"</script>
+<div>{{range .Rows}}{{template "rowp" .}}{{end}}</div>{{template "deep" (index .Rows 0)}}<b @click="Bump">{{.N}}</b>
+{{define "rowp"}}<TplPanel :heading=".Name" :items="list ." class="{{$.Name}}">{{.ID}}/{{$.Name}}/{{tok}}<i @click="Pick(.ID)">x</i></TplPanel>{{end}}
+{{define "deep"}}{{with .Tags}}{{range .}}{{template "rowp" $}}{{end}}{{end}}{{end}}`)},
+		"components/tpl_panel.html": {Data: []byte(`<section><h2>{{.Heading}}</h2>{{.Children}}</section>`)},
 	}
-	e, err := New(Config{Templates: fsys})
+	e, err := New(Config{Templates: fsys, ContextFuncs: func(context.Context) template.FuncMap {
+		return template.FuncMap{"tok": func() string { return "t" }}
+	}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = e.render(&tplPage{Rows: []tplRow{{1, "one", true, []string{"a"}}}})
-	if err == nil || !strings.Contains(err.Error(), "make the partial a component") {
-		t.Fatalf("got %v", err)
+	page := &tplPage{Rows: []tplRow{{1, "one", true, []string{"a"}}, {2, "two", false, nil}}, Scores: map[string]int{}}
+	s, _ := newSession(e, page)
+	out, err := s.renderRoot(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := stripMarkers(out)
+	for _, want := range []string{
+		`<section class="one"><h2>one</h2>1/one/t<i lv-click="Pick" lv-click-args="[1]"`,
+		`<section class="two"><h2>two</h2>2/two/t<i lv-click="Pick" lv-click-args="[2]"`,
+	} {
+		if strings.Count(got, want) < 1 {
+			t.Errorf("missing %s in\n%s", want, got)
+		}
+	}
+	if strings.Count(got, `<h2>one</h2>`) != 2 {
+		t.Errorf("deep partial: %s", got)
+	}
+	s.Render()
+	for _, ev := range []string{"Bump", "Pick"} {
+		args := map[string]any{"$args": []any{float64(1)}}
+		if ev == "Bump" {
+			args = nil
+		}
+		if p := s.Event(context.Background(), ev, args); p.Error != "" {
+			t.Fatal(p.Error)
+		}
+	}
+	if got := s.html(); !strings.Contains(got, `<h2>two</h2>2/two/t`) || strings.Contains(got, `<h2>one</h2>`) {
+		t.Errorf("after events: %s", got)
+	}
+}
+
+// A component's template may hold {{define}}s and {{block}}s, and its
+// props take any pipeline.
+func TestComponentTemplateDefines(t *testing.T) {
+	fsys := fstest.MapFS{
+		"orders.html": {Data: []byte(`<script setup>import TplPanel from "./components/tpl_panel"</script>
+<TplPanel :heading='printf "%s!" .Title' :items="slice .Rows 0 1">{{range $i, $r := .Rows}}{{if $i}},{{end}}{{$r.Name | print}}{{end}}</TplPanel>`)},
+		"components/tpl_panel.html": {Data: []byte(`{{- /* panel */ -}}
+<section>{{template "panel.head" .}}{{block "panel.body" .}}{{range .Items}}<b>{{.Name}}</b>{{else}}none{{end}}{{end}}{{.Children}}</section>
+{{define "panel.head"}}<h2>{{.Heading}}</h2>{{end}}`)},
+	}
+	got := renderPage(t, map[string]string{
+		"orders.html":               string(fsys["orders.html"].Data),
+		"components/tpl_panel.html": string(fsys["components/tpl_panel.html"].Data),
+	}, &tplPage{Title: "T", Rows: []tplRow{{1, "one", true, nil}, {2, "two", true, nil}}})
+	if want := `<section><h2>T!</h2><b>one</b>one,two</section>`; !strings.Contains(got, want) {
+		t.Fatalf("got %s, want %s", got, want)
+	}
+}
+
+// A page in a folder answers to its dotted path too, and dict passes
+// several values to a partial.
+func TestDottedNamesAndDict(t *testing.T) {
+	got := renderPage(t, map[string]string{
+		"orders.html":       `{{template "posts.teaser" (dict "Post" .Title "Compact" true)}}`,
+		"posts/teaser.html": `<b>{{.Post}}{{if .Compact}}!{{end}}</b>`,
+		"admin/x/deep.html": `<i>{{.}}</i>`,
+	}, &tplPage{Title: "T"})
+	if !strings.Contains(got, "<b>T!</b>") {
+		t.Fatalf("got %s", got)
+	}
+}
+
+// dump writes a value as Go does, in Config.Dev only.
+func TestDump(t *testing.T) {
+	for dev, want := range map[bool]string{true: `<pre class="dump">7</pre>`, false: `<p></p>`} {
+		e, err := New(Config{Templates: fstest.MapFS{"orders.html": {Data: []byte(`<p>{{dump .N}}</p>`)}}, Dev: dev})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := e.render(&tplPage{N: 7})
+		if err != nil || !strings.Contains(got, want) {
+			t.Errorf("dev %v: %s %v", dev, got, err)
+		}
 	}
 }

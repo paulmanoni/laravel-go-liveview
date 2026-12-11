@@ -64,11 +64,27 @@ func New(cfg ...Config) *Package {
 		p.cfg.Templates = os.DirFS("resources/views")
 	}
 	p.cfg.Funcs = withVite(p.cfg.Funcs)
+	p.cfg.PureFuncs = withFuncs(pureFuncs(), p.cfg.PureFuncs)
+	appCtx := p.cfg.ContextFuncs
+	p.cfg.ContextFuncs = func(ctx context.Context) template.FuncMap {
+		if appCtx == nil {
+			return contextFuncs(ctx)
+		}
+		return withFuncs(contextFuncs(ctx), appCtx(ctx))
+	}
 	current.Store(p)
 	return p
 }
 
 var current atomic.Pointer[Package]
+
+// withFuncs is base with own over it.
+func withFuncs(base, own template.FuncMap) template.FuncMap {
+	for k, v := range own {
+		base[k] = v
+	}
+	return base
+}
 
 // withVite adds the framework's {{vite "resources/js/app.js"}} to the
 // live templates, for a layout that loads the app's scripts (and with

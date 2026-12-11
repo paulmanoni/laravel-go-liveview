@@ -325,3 +325,39 @@ type Post struct {
 		}
 	}
 }
+
+// With livelaravel, the framework's helpers complete; {{template "
+// completes template names; a define's dot is the call's, so it isn't
+// checked against the page.
+func TestLSPHelpersAndTemplates(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "resources", "views", "live")
+	os.MkdirAll(filepath.Join(root, "resources", "views", "posts"), 0o755)
+	os.MkdirAll(dir, 0o755)
+	os.WriteFile(filepath.Join(root, "go.mod"), []byte("module app\n\nrequire github.com/paulmanoni/laravel-go-liveview/laravel v0.5.0\n"), 0o644)
+	os.WriteFile(filepath.Join(root, "resources", "views", "posts", "teaser.html"), []byte(`<b>{{.}}</b>{{define "orders.row"}}{{end}}`), 0o644)
+	os.WriteFile(filepath.Join(dir, "counter.go"), []byte("package live\n\ntype Counter struct{ Clicks int }\n"), 0o644)
+	c := start(t, root)
+	uri := pathURI(filepath.Join(dir, "counter.html"))
+	text := "{{cs}}\n{{template \"po\"}}\n{{define \"row\"}}{{.Name}}{{$.Nope}}{{end}}"
+	var notes []map[string]any
+	c.notify("textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": uri, "languageId": "html", "version": 1, "text": text}})
+	at := func(line, col int) map[string]any {
+		return map[string]any{"textDocument": map[string]any{"uri": uri}, "position": position{line, col}}
+	}
+	res := c.call("textDocument/completion", at(0, 4), &notes)
+	for _, want := range []string{`"label":"csrfField"`, `"label":"route"`, `"label":"dict"`, `"label":"dump"`} {
+		if !strings.Contains(string(res), want) {
+			t.Errorf("helpers lack %s: %s", want, res)
+		}
+	}
+	res = c.call("textDocument/completion", at(1, 14), nil)
+	for _, want := range []string{`"label":"posts.teaser"`, `"label":"orders.row"`, `"label":"teaser"`} {
+		if !strings.Contains(string(res), want) {
+			t.Errorf("template names lack %s: %s", want, res)
+		}
+	}
+	if diags := fmt.Sprint(notes); strings.Contains(diags, "has no field") {
+		t.Errorf("a define's fields were checked: %s", diags)
+	}
+}

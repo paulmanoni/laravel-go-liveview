@@ -2,6 +2,7 @@ package live
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"html/template"
 	"io/fs"
@@ -12,6 +13,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"text/template/parse"
 )
 
@@ -32,6 +34,11 @@ import (
 type templateSet struct {
 	t     *template.Template
 	comps map[string]*componentType
+	// ctxFuncs is Config.ContextFuncs; bg its funcs for a render
+	// without a context.
+	ctxFuncs func(context.Context) template.FuncMap
+	bgOnce   sync.Once
+	bg       template.FuncMap
 }
 
 // componentFile is what the compiler knows of a component's template.
@@ -44,21 +51,32 @@ type componentFile struct {
 // (<name>.html anywhere) and pages (the other *.html, in any folder but a
 // components one, named by their base name), compiles component tags
 // and @event attributes, and parses the result.
-func loadTemplates(fsys fs.FS, tracking, vite bool, funcs ...template.FuncMap) (*template.Template, map[string][]handlerUse, []*componentScript, map[string]error, error) {
+func loadTemplates(fsys fs.FS, tracking, vite bool, fo funcOptions) (*template.Template, map[string][]handlerUse, []*componentScript, map[string]error, error) {
 	handlers := map[string][]handlerUse{}
 	// A page that doesn't load and imports nothing is kept out, with its
 	// error: the folder may hold another package's views. Using it as a
 	// page (Engine.Page) reports it.
 	broken := map[string]error{}
 	comps := registered()
-	set := &templateSet{comps: comps}
-	t := template.New("").Funcs(builtinFuncs).Funcs(skipFuncs).Funcs(set.funcs())
-	for _, f := range funcs {
-		t = t.Funcs(f)
+	set := &templateSet{comps: comps, ctxFuncs: fo.context}
+	t := template.New("").Funcs(builtinFuncs).Funcs(skipFuncs).Funcs(partialFuncs).Funcs(set.funcs())
+	t = t.Funcs(template.FuncMap{"dump": func(v any) template.HTML {
+		// A value as Go writes it, in Config.Dev only.
+		if !fo.dev {
+			return ""
+		}
+		return template.HTML(`<pre class="dump">` + template.HTMLEscapeString(fmt.Sprintf("%#v", v)) + `</pre>`)
+	}})
+	pure, ctxNames := fo.names()
+	t = t.Funcs(fo.pure)
+	if fo.context != nil {
+		t = t.Funcs(fo.context(context.Background()))
 	}
+	t = t.Funcs(fo.funcs)
 
 	type file struct {
 		name, src, tag string
+		defs           string // a component's {{define}}s, kept out of its own template
 		script         *componentScript
 		names          map[string]string // internal tag → the file's name for it
 	}
@@ -138,7 +156,8 @@ func loadTemplates(fsys fs.FS, tracking, vite bool, funcs ...template.FuncMap) (
 			}
 			script.setup = string(b)
 		}
-		files = append(files, file{p, text, tag, script, names})
+		text, defs := splitDefines(text)
+		files = append(files, file{p, text, tag, defs, script, names})
 		files2[tag] = &componentFile{ct: comps[tag]}
 	}
 	// Find each component's root element first: call sites check extra
@@ -202,6 +221,7 @@ func loadTemplates(fsys fs.FS, tracking, vite bool, funcs ...template.FuncMap) (
 	}
 	sort.Slice(files, func(i, j int) bool { return files[i].name < files[j].name })
 
+	var pagesParsed []string // page files parsed as their page's template
 	for _, f := range files {
 		// A page that imports components is live's; another's errors
 		// wait until it is used as a page.
@@ -217,11 +237,19 @@ func loadTemplates(fsys fs.FS, tracking, vite bool, funcs ...template.FuncMap) (
 		}
 		c := &compiler{file: f.name, comps: files2, pages: pages, islands: islands}
 		out, err := c.compile(f.src)
+		out2 := ""
 		if err != nil {
 			if err := fail(fmt.Errorf("live: %s", spellTags(err.Error(), f.names))); err != nil {
 				return nil, nil, nil, nil, err
 			}
 			continue
+		}
+		if f.defs != "" {
+			defs, err := c.compile(f.defs)
+			if err != nil {
+				return nil, nil, nil, nil, fmt.Errorf("live: %s", spellTags(err.Error(), f.names))
+			}
+			out2 = defs
 		}
 		key := f.name
 		if f.tag == "" {
@@ -261,7 +289,7 @@ func loadTemplates(fsys fs.FS, tracking, vite bool, funcs ...template.FuncMap) (
 		default:
 			body = `{{define "` + pageName(f.name) + `"}}` + out + `{{end}}`
 		}
-		body += c.slots.String()
+		body += out2 + c.slots.String()
 		name := f.name
 		if f.tag == "" && hasDefine(f.src) && !definesOnly(out) {
 			// As html/template parses a file: the text outside its
@@ -275,6 +303,20 @@ func loadTemplates(fsys fs.FS, tracking, vite bool, funcs ...template.FuncMap) (
 			}
 			continue
 		}
+		if f.tag == "" && (!hasDefine(f.src) || name != f.name) {
+			pagesParsed = append(pagesParsed, f.name)
+		}
+	}
+	// A page in a folder also answers to its dotted path, as the
+	// framework's views do: admin/orders/show.html is admin.orders.show.
+	for _, p := range pagesParsed {
+		dotted := strings.ReplaceAll(strings.TrimSuffix(p, ".html"), "/", ".")
+		if dotted == pageName(p) || t.Lookup(dotted) != nil {
+			continue
+		}
+		if _, err := t.New(dotted).Parse(`{{define "` + dotted + `"}}{{template "` + pageName(p) + `" .}}{{end}}`); err != nil {
+			return nil, nil, nil, nil, err
+		}
 	}
 	for name, err := range broken {
 		delete(handlers, name+".html")
@@ -284,7 +326,19 @@ func loadTemplates(fsys fs.FS, tracking, vite bool, funcs ...template.FuncMap) (
 			return nil, nil, nil, nil, err
 		}
 	}
-	if err := prepare(t, tracking); err != nil {
+	for _, f := range files {
+		if f.tag == "" || files2[f.tag] == nil || files2[f.tag].ct.base != nil {
+			continue
+		}
+		if tt := t.Lookup("x-" + f.tag); tt != nil && tt.Tree != nil {
+			if err := fieldProblem(checkFields(tt.Tree, reflect.PointerTo(files2[f.tag].ct.typ)), fo.dev); err != nil {
+				return nil, nil, nil, nil, err
+			}
+		}
+	}
+	passContext(t, ctxNames)
+	passRender(t)
+	if err := prepare(t, tracking, pure); err != nil {
 		return nil, nil, nil, nil, fmt.Errorf("live: %w", err)
 	}
 	set.t = t
@@ -1226,4 +1280,52 @@ func maskRawText(src string) string {
 		}
 		return string(b)
 	})
+}
+
+// splitDefines takes a component template's top-level {{define}}s out
+// of it: they are templates of their own. Both keep the file's lines.
+func splitDefines(src string) (body, defs string) {
+	if !hasDefine(src) {
+		return src, ""
+	}
+	var b, d strings.Builder
+	keepLines := func(w *strings.Builder, s string) {
+		w.WriteString(strings.Repeat("\n", strings.Count(s, "\n")))
+	}
+	depth, start := 0, -1
+	last := 0
+	for i := 0; i < len(src); i++ {
+		if !strings.HasPrefix(src[i:], "{{") {
+			continue
+		}
+		k := actionClose(src[i:])
+		if k < 0 {
+			break
+		}
+		words := strings.Fields(strings.Trim(src[i+2:i+k], "- "))
+		end := i + k + 2
+		if len(words) > 0 {
+			switch words[0] {
+			case "define":
+				if depth == 0 {
+					start = i
+					b.WriteString(src[last:i])
+					keepLines(&d, src[last:i])
+				}
+				depth++
+			case "if", "range", "with", "block":
+				depth++
+			case "end":
+				depth--
+				if depth == 0 && start >= 0 {
+					d.WriteString(src[start:end])
+					keepLines(&b, src[start:end])
+					start, last = -1, end
+				}
+			}
+		}
+		i = end - 1
+	}
+	b.WriteString(src[last:])
+	return b.String(), d.String()
 }

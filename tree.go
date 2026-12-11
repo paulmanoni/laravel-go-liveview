@@ -38,7 +38,7 @@ type lvCall struct {
 
 // prepare escapes the set through the dispatch template and marks the
 // escaped trees.
-func prepare(t *template.Template, tracking bool) error {
+func prepare(t *template.Template, tracking bool, pure map[string]bool) error {
 	var names []string
 	for _, tt := range t.Templates() {
 		n := tt.Name()
@@ -74,7 +74,7 @@ func prepare(t *template.Template, tracking bool) error {
 		}
 		markList(tt.Tree.Root, "")
 		if tracking {
-			track(tt.Tree.Root)
+			tracker{pure}.track(tt.Tree.Root)
 		}
 	}
 	return nil

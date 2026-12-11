@@ -178,7 +178,8 @@ laravel.Options{Packages: []laravel.Package{livelaravel.New()}} // bootstrap/app
 livelaravel.Live("/counter", &live.Counter{})                     // routes/web.go
 ```
 
-Templates live in `resources/views`, each `.html` beside its `.go` struct.
+Templates live in `resources/views`, each `.html` beside its `.go` struct,
+and have the framework's view helpers (`route`, `csrfField`, `old`, `can`, `upper`, …).
 `laravel live:dev` runs the app and registers your components for you.
 
 ## Tools
