@@ -248,3 +248,60 @@ type Item struct {
 		t.Fatalf("definition: %s", res)
 	}
 }
+
+func TestLSPStreams(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "resources", "views")
+	os.MkdirAll(dir, 0o755)
+	os.WriteFile(filepath.Join(root, "go.mod"), []byte("module app\n"), 0o644)
+	os.WriteFile(filepath.Join(dir, "feed.go"), []byte(`package views
+
+import live "github.com/paulmanoni/laravel-go-liveview"
+
+type Feed struct {
+	Posts live.Stream[Post]
+	Tags  []string
+	Title string
+}
+
+type Post struct {
+	Name string
+	Age  int
+}
+`), 0o644)
+	c := start(t, root)
+	uri := pathURI(filepath.Join(dir, "feed.html"))
+	text := "{{range stream .Posts}}<li>{{.Name}} {{.Ag}}</li>{{end}}\n{{range .Posts}}{{end}}{{range stream .Tags}}{{end}}\n{{range }}\n{{st"
+	var notes []map[string]any
+	c.notify("textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": uri, "languageId": "html", "version": 1, "text": text}})
+	at := func(line, col int) map[string]any {
+		return map[string]any{"textDocument": map[string]any{"uri": uri}, "position": position{line, col}}
+	}
+	// Inside range stream the dot is a Post.
+	res := c.call("textDocument/completion", at(0, 30), &notes)
+	if !strings.Contains(string(res), `"label":"Age"`) || strings.Contains(string(res), `"label":"Title"`) {
+		t.Fatalf("stream item fields: %s", res)
+	}
+	diags := fmt.Sprint(notes)
+	for _, want := range []string{
+		"Post has no field or method Ag (did you mean Age?)",
+		".Posts is a live.Stream[Post]: range stream .Posts",
+		"stream: .Tags is []string, not a live.Stream; range over it without stream",
+	} {
+		if !strings.Contains(diags, want) {
+			t.Errorf("diagnostics lack %q: %s", want, diags)
+		}
+	}
+	// After range: the stream first, then slices.
+	res = c.call("textDocument/completion", at(2, 8), nil)
+	if !strings.Contains(string(res), `"label":"stream .Posts"`) || !strings.Contains(string(res), `"label":".Tags"`) || strings.Contains(string(res), `"label":".Title"`) {
+		t.Errorf("range completion: %s", res)
+	}
+	// A word at the start of an action: keywords and functions.
+	res = c.call("textDocument/completion", at(3, 4), nil)
+	for _, want := range []string{`"label":"stream"`, `"label":"range"`, `"label":"printf"`, `"label":"json"`} {
+		if !strings.Contains(string(res), want) {
+			t.Errorf("func completion lacks %s: %s", want, res)
+		}
+	}
+}
