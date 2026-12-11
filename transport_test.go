@@ -248,14 +248,12 @@ func TestPatch(t *testing.T) {
 		t.Fatalf("PushPatch: %+v", p)
 	}
 
-	// Without HandleParams, Mount runs again with the new address.
+	// Without HandleParams the page loads anew, through its middleware.
 	srv2, sid2, _ := liveServer(t, e, func() any { return &mountPager{} })
-	j := postMsg(t, srv2, sid2, clientMsg{T: "join", S: sid2})
-	b2 := newBrowser()
-	b2.apply(t, j[0].Trees)
+	postMsg(t, srv2, sid2, clientMsg{T: "join", S: sid2})
 	p = postMsg(t, srv2, sid2, clientMsg{T: "patch", Ref: 1, URL: "?page=xxxx"})[0]
-	if b2.apply(t, p.Trees); b2.html("c0") != "<p>4</p>" {
-		t.Fatalf("Mount on patch: %s %+v", b2.html("c0"), p)
+	if len(p.Trees) != 0 || len(p.JS) != 1 || p.JS[0].Op != "visit" {
+		t.Fatalf("patch without HandleParams: %+v", p)
 	}
 }
 
@@ -272,7 +270,7 @@ func TestHandleParamsOnFirstRender(t *testing.T) {
 
 func TestSocketPatch(t *testing.T) {
 	e, _ := New(Config{Templates: os.DirFS("testdata"), Transport: "websocket"})
-	srv, sid, body := liveServer(t, e, func() any { return &mountPager{} })
+	srv, sid, body := liveServer(t, e, func() any { return &pager{} })
 	if !strings.Contains(body, `data-lv-transport="websocket"`) {
 		t.Fatalf("Config.Transport: %s", body)
 	}
