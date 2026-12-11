@@ -147,6 +147,7 @@ type Engine struct {
 	pending sync.Map // session id -> *pendingSession
 
 	layouts layoutCache // recent layouts, for navigates (navigate.go)
+	sockets sync.Map    // session id -> *pendingSession, while a websocket holds it
 
 	handlers map[string][]handlerUse // file -> the @event handlers it names
 
@@ -352,6 +353,14 @@ func (e *Engine) Page(newPage func() any) http.Handler {
 			http.Error(w, e.errorText(err), statusOf(err))
 			return
 		}
+		if r.Header.Get("X-Live-Navigate") != "" {
+			if held := e.heldSession(r.Header.Get("X-Live-Session"), r); held != nil {
+				if p, ok := held.navigate(r.Context(), page, r); ok {
+					e.serveNavigate(w, r, layout, page, held, p)
+					return
+				}
+			}
+		}
 		s, err := newSession(e, page)
 		if err != nil {
 			http.Error(w, "live: "+err.Error(), http.StatusInternalServerError)
@@ -528,6 +537,7 @@ func (e *Engine) take(id string, r *http.Request) *Session {
 	if !e.pending.CompareAndDelete(id, v) || time.Now().After(p.expires) {
 		return nil
 	}
+	e.sockets.Store(id, p)
 	return p.s
 }
 

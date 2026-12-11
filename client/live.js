@@ -71,6 +71,7 @@
       return msg.ref;
     };
     root.lvSend = send;
+    root.lvJoined = () => joined;
     root.lvIslands = new Map();
     root.lvSetups = new Map();
     root.lvPatches = new Map(); // ref -> how the address changes once its reply is applied
@@ -83,7 +84,7 @@
     mountIslands(root);
     mountSetups(root);
 
-    const receive = (msg) => {
+    const receive = (root.lvReceive = (msg) => {
       if (stopped) return;
       if (msg.t === "reload") return location.reload();
       // The join's reply is every tree, as the server now has it.
@@ -118,7 +119,7 @@
       mountIslands(root);
       updateSetups(root, changed);
       mountSetups(root);
-    };
+    });
 
     const lost = () => {
       root.classList.remove("lv-connected");
@@ -425,7 +426,7 @@
     const changed = [];
     for (const e of entries) {
       if (e.html != null) st.trees[e.id] = { html: e.html };
-      else if (e.full || full) st.trees[e.id] = decode(st, e.tree);
+      else if (e.full || full || !e.tree.u) st.trees[e.id] = decode(st, e.tree); // a whole frame: another template
       else {
         const old = st.trees[e.id];
         if (!old || !old.d) return false;
@@ -921,24 +922,30 @@
   let layout = { key: "", text: null };
 
   // fetchPage asks for u as a navigate and returns the parsed document,
-  // or null when it is not a live page.
-  async function fetchPage(u) {
+  // or null when it is not a live page. A page whose one root is joined
+  // names its session: the server may render the new page into it, and
+  // the reply is then the change to the trees this root holds (patch),
+  // the document having a bare copy of the root in its place.
+  async function fetchPage(u, held) {
     const headers = { Accept: "application/vnd.live+json, text/html", "X-Live-Navigate": "1" };
     if (layout.text != null) headers["X-Live-Layout"] = layout.key;
+    if (held) headers["X-Live-Session"] = held.getAttribute("data-lv-session");
     const res = await fetch(u.href, { headers, credentials: "same-origin" });
     const type = res.headers.get("Content-Type") || "";
     if (!res.ok) return null;
-    let html, next = null;
+    let html, next = null, patch = null;
     if (type.includes("application/vnd.live+json")) {
       const r = await res.json();
       const text = r.text != null ? r.text : r.ops ? applyTokens(layout.text, r.ops) : layout.text;
       if (text == null || !text.includes("\0")) return null;
-      html = text.replace("\0", () => r.root);
+      patch = r.patch || null;
+      if (patch && !held) return null;
+      html = text.replace("\0", () => (patch ? held.cloneNode(false).outerHTML : r.root));
       next = { key: r.layout, text };
     } else if (type.includes("text/html")) html = await res.text();
     else return null;
     const doc = new DOMParser().parseFromString(html, "text/html");
-    return { res, doc, next };
+    return { res, doc, next, patch };
   }
 
   // visit fetches another page and morphs the body into it when it is a
@@ -947,9 +954,11 @@
   // text); the live roots are swapped whole.
   async function visit(u, how) {
     progress(true);
+    const live = roots.filter((r) => r.isConnected);
+    const held = live.length === 1 && live[0].lvJoined() ? live[0] : null;
     let got;
     try {
-      got = await fetchPage(u);
+      got = await fetchPage(u, held);
     } catch (e) {
       got = null;
     }
@@ -957,34 +966,44 @@
       progress(false);
       return location.assign(u.href);
     }
-    const { res, doc, next } = got;
+    const { res, doc, next, patch } = got;
     const final = new URL(res.url || u.href);
     final.hash = u.hash;
     const have = assets(document);
-    const fresh = [...doc.querySelectorAll("[data-lv-root]")];
-    const fits = fresh.length && [...assets(doc)].every((a) => have.has(a));
+    const fresh = patch ? [] : [...doc.querySelectorAll("[data-lv-root]")];
+    const fits = (patch ? held.isConnected : fresh.length) && [...assets(doc)].every((a) => have.has(a));
     if (!fits || final.origin !== location.origin) {
       progress(false);
       return location.assign(final.href);
     }
     if (!how.pop) remember();
     for (const r of [...roots]) {
+      if (patch && r === held) continue;
       setupCalls(r, "destroy");
       r.lvStop();
     }
     document.title = doc.title;
-    // Roots swap whole: each becomes a slot while the layout morphs.
-    const slot = () => document.createElement("lv-slot");
-    for (const r of document.querySelectorAll("[data-lv-root]")) r.replaceWith(slot());
-    for (const r of fresh) r.replaceWith(doc.createElement("lv-slot"));
     const kept = new Set(document.body.querySelectorAll("script"));
-    morph(document.body, document.adoptNode(doc.body), { lvIslands: new Map(), lvKeepValues: true });
-    const slots = [...document.querySelectorAll("lv-slot")];
-    slots.forEach((s, i) => (fresh[i] ? s.replaceWith(document.adoptNode(fresh[i])) : s.remove()));
-    for (const r of fresh.slice(slots.length)) document.body.appendChild(document.adoptNode(r));
+    if (patch) {
+      // The root stays where the layout keeps it; its page changes below.
+      morph(document.body, document.adoptNode(doc.body), { lvIslands: new Map(), lvKeepValues: true, lvKeep: held });
+      if (!held.isConnected) {
+        const copy = document.querySelector('[data-lv-session="' + held.getAttribute("data-lv-session") + '"]');
+        if (copy) copy.replaceWith(held);
+        else document.body.appendChild(held);
+      }
+    } else {
+      // Roots swap whole: each becomes a slot while the layout morphs.
+      for (const r of document.querySelectorAll("[data-lv-root]")) r.replaceWith(document.createElement("lv-slot"));
+      for (const r of fresh) r.replaceWith(doc.createElement("lv-slot"));
+      morph(document.body, document.adoptNode(doc.body), { lvIslands: new Map(), lvKeepValues: true });
+      const slots = [...document.querySelectorAll("lv-slot")];
+      slots.forEach((s, i) => (fresh[i] ? s.replaceWith(document.adoptNode(fresh[i])) : s.remove()));
+      for (const r of fresh.slice(slots.length)) document.body.appendChild(document.adoptNode(r));
+    }
     // Parsed scripts don't run: run the new ones, but not twice a file.
     for (const old of document.body.querySelectorAll("script")) {
-      if (kept.has(old)) continue;
+      if (kept.has(old) || (held && held.contains(old))) continue;
       if (old.src && have.has(new URL(old.getAttribute("src"), location.href).href)) continue;
       const el = document.createElement("script");
       for (const a of old.attributes) el.setAttribute(a.name, a.value);
@@ -997,6 +1016,7 @@
       if (how.replace) history.replaceState({ lv: true }, "", final.href);
       else history.pushState({ lv: true }, "", final.href);
     }
+    if (patch) held.lvReceive(patch);
     progress(false);
     boot();
     const target = final.hash && document.getElementById(decodeURIComponent(final.hash.slice(1)));
@@ -1037,7 +1057,11 @@
   }
 
   function same(a, b) {
-    return a.nodeType === b.nodeType && a.nodeName === b.nodeName && (a.nodeType !== 1 || !b.id || a.id === b.id);
+    if (a.nodeType !== b.nodeType || a.nodeName !== b.nodeName) return false;
+    if (a.nodeType !== 1) return true;
+    if (b.id && a.id !== b.id) return false;
+    // A live root pairs only with its own session's.
+    return !(a.hasAttribute("data-lv-root") || b.hasAttribute("data-lv-root")) || a.getAttribute("data-lv-session") === b.getAttribute("data-lv-session");
   }
 
   function morph(from, to, root) {
@@ -1045,6 +1069,7 @@
       if (from.nodeValue !== to.nodeValue) from.nodeValue = to.nodeValue;
       return;
     }
+    if (from === root.lvKeep) return; // a live root the layout keeps
     const island = root.lvIslands.get(from);
     const server = from.lvServerAttrs; // a script's or island's root: what the server last sent
     if (from.hasAttribute("lv-ignore") && !island && !server) return;

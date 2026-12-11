@@ -1,13 +1,16 @@
 package live
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"io"
 	"net/http"
+	"reflect"
 	"strings"
 	"sync"
+	"time"
 )
 
 // A navigate between live pages sends the new page's root and, for the
@@ -67,6 +70,9 @@ type navReply struct {
 	Layout string `json:"layout"`
 	Ops    []any  `json:"ops,omitempty"`
 	Text   string `json:"text,omitempty"`
+	// Patch, in place of Root, is the page's change in the browser's
+	// own session.
+	Patch *serverMsg `json:"patch,omitempty"`
 }
 
 // serveDocument writes a page's first render: the document, or for a
@@ -82,9 +88,18 @@ func (e *Engine) serveDocument(w http.ResponseWriter, r *http.Request, page any,
 		return
 	}
 	text := doc[:at] + "\x00" + doc[at+len(root):]
+	reply := e.layoutReply(r, page, text)
+	reply.Root = root
+	writeNav(w, reply)
+}
+
+// layoutReply is a navigate's reply for the layout text: nothing when
+// the browser holds it, else its changes from the one it holds, or it
+// whole.
+func (e *Engine) layoutReply(r *http.Request, page any, text string) navReply {
 	key := layoutKey(text)
 	e.layouts.put(key, text)
-	reply := navReply{Title: titleOf(page), Root: root, Layout: key}
+	reply := navReply{Title: titleOf(page), Layout: key}
 	if held := r.Header.Get("X-Live-Layout"); held != key {
 		if old, ok := e.layouts.get(held); ok && held != "" {
 			reply.Ops = layoutPatch(old, text)
@@ -93,6 +108,10 @@ func (e *Engine) serveDocument(w http.ResponseWriter, r *http.Request, page any,
 			reply.Ops, reply.Text = nil, text
 		}
 	}
+	return reply
+}
+
+func writeNav(w http.ResponseWriter, reply navReply) {
 	w.Header().Set("Content-Type", "application/vnd.live+json")
 	w.Header().Set("Cache-Control", "no-store")
 	_ = json.NewEncoder(w).Encode(reply)
@@ -219,4 +238,79 @@ func layoutPatch(old, neu string) []any {
 		steps = []any{}
 	}
 	return steps
+}
+
+// A navigate from a page whose browser names its session (X-Live-Session)
+// renders the new page into that session: the browser keeps its root, and
+// the reply is the change from the trees it holds. Statics it was sent
+// stay, so markup the two pages share (a page header, a table) costs only
+// its values. The route ran as for any request; the old page's live
+// components are gone, the new page's mount, as on a load.
+
+// heldSession is the session id names, for a navigate from r: pending or
+// joined by a websocket, from the page's owner.
+func (e *Engine) heldSession(id string, r *http.Request) *Session {
+	if id == "" {
+		return nil
+	}
+	if v, ok := e.sockets.Load(id); ok {
+		if p := v.(*pendingSession); p.owner == e.owner(r) {
+			return p.s
+		}
+		return nil
+	}
+	return e.borrow(id, r)
+}
+
+// navigate makes page the session's, from request r, and returns what
+// changed for the browser; false, with the session as it was, when the
+// page needs another transport than the one the browser has open.
+func (s *Session) navigate(ctx context.Context, page any, r *http.Request) (Patch, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	old := struct {
+		page   any
+		comps  map[string]*liveEntry
+		byCID  map[string]string
+		nextC  int
+		req    *http.Request
+		joined bool
+		snap   snapshot
+	}{s.page, s.comps, s.byCID, s.nextC, s.req, s.joined, s.sh.snapshot()}
+	s.page, s.comps, s.byCID, s.nextC = page, map[string]*liveEntry{}, map[string]string{}, 0
+	s.req, s.joined = r.Clone(context.Background()), false
+	s.js, s.emits = nil, nil
+	s.sh.deps = map[string]map[uint64]bool{} // nothing of the old page is kept by value
+	trees, err := s.update(context.WithValue(ctx, sessionKey{}, s), "", nil)
+	if err != nil || s.e.transportFor(s) != s.tr {
+		s.page, s.comps, s.byCID, s.nextC, s.req, s.joined = old.page, old.comps, old.byCID, old.nextC, old.req, old.joined
+		s.sh.restore(old.snap)
+		return Patch{}, false
+	}
+	return s.stamp(Patch{Trees: trees, JS: s.js}), true
+}
+
+// serveNavigate answers a navigate rendered into the browser's session:
+// the page's changes, and the layout's.
+func (e *Engine) serveNavigate(w http.ResponseWriter, r *http.Request, layout *componentType, page any, s *Session, p Patch) {
+	const cut = "<lv-root-cut></lv-root-cut>"
+	text, err := e.document(r.Context(), layout, page, cut)
+	text = strings.Replace(text, cut, "\x00", 1)
+	if err != nil || strings.Count(text, "\x00") != 1 {
+		http.Error(w, "live: the layout can't be cut around the page", http.StatusInternalServerError)
+		return
+	}
+	reply := e.layoutReply(r, page, text)
+	reply.Patch = &serverMsg{T: "ok", Patch: p}
+	writeNav(w, reply)
+	if reflect.ValueOf(page).MethodByName("Connected").IsValid() {
+		// As on a join: what the page loads once it shows comes after.
+		go func() {
+			cctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			if p, ok := s.connected(cctx); ok {
+				s.enqueue(serverMsg{T: "ok", Patch: p})
+			}
+		}()
+	}
 }

@@ -544,9 +544,14 @@ func (p *Users) HandleParams(u *url.URL) { p.Page, _ = strconv.Atoi(u.Query().Ge
   lacks is fetched in place; its route's middleware runs as on any
   request. The page's root is swapped in whole, and the layout around it
   is morphed: its nodes stay, so a sidebar keeps its scroll and an input
-  its text. The server sends the new root and only the layout's changes
-  from the last navigate (a new title, a moved `aria-current`), or the
-  layout whole on the first. Anything else is a full load.
+  its text. The new page renders into the session the browser already
+  has, whatever its transport, so the reply is a diff like an event's:
+  markup the browser was sent before (a page header, a table's rows)
+  costs only its values. The layout comes as its changes from the last
+  navigate (a new title, a moved `aria-current`), or whole on the first.
+  The old page's live components go and the new page's mount, as on a
+  load; a page needing another transport gets a session of its own.
+  Anything else is a full load.
 - Back and forward work, and restore the scroll position.
   `lv-navigate="replace"` replaces the history entry; `lv-navigate="off"`
   opts a link out. Modified clicks, `target` and `download` keep the
