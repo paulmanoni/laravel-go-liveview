@@ -2,7 +2,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import live, { islandName, findIslands, islandsModule } from "./vite.js";
+import live, { islandName, findIslands, islandsModule, findComponents, componentModule } from "./vite.js";
 
 let failed = 0;
 const check = (ok, what) => {
@@ -24,7 +24,7 @@ fs.writeFileSync(path.join(root, "views/sub/DatePicker.vue"), "<script setup></s
 fs.writeFileSync(path.join(root, "views/page.html"), "<p>page</p>");
 
 check(findIslands(path.join(root, "views")).length === 2, "finds .jsx and .vue, not .html");
-const plugin = live({ dir: "views" });
+const plugin = live({ dir: "views", views: "templates" });
 plugin.configResolved({ root });
 check(plugin.resolveId("virtual:live-islands") === "\0virtual:live-islands", "resolves the virtual module");
 const mod = plugin.load("\0virtual:live-islands");
@@ -45,6 +45,44 @@ check(/both the island Stars/.test(dup), "two files, one island");
 globalThis.window = {};
 new Function(mod.replace(/import\(/g, "Promise.resolve("))();
 check(window.__lvIslands.length === 2, "registrations queue until live.js");
+
+// Component scripts.
+fs.mkdirSync(path.join(root, "templates/components"), { recursive: true });
+fs.mkdirSync(path.join(root, "templates/islands"), { recursive: true });
+fs.writeFileSync(path.join(root, "templates/islands/star-rating.vue"), "<script setup></script>");
+fs.writeFileSync(path.join(root, "templates/components/product_card.html"), `<div><StarRating :value=".Rating" /></div>
+<script setup lang="ts">
+  import StarRating from "../islands/star-rating.vue";
+  import { Chart } from "chart.js/auto";
+  const c: number = 1;
+  onDestroy(() => Chart);
+</script>
+<script>const shared = 1;</script>
+<script inline>no()</script>
+<script type="application/json">{}</script>`);
+fs.writeFileSync(path.join(root, "templates/components/only_islands.html"), `<div><StarRating /></div>
+<script setup>import StarRating from "../islands/star-rating.vue";</script>`);
+fs.writeFileSync(path.join(root, "templates/page.html"), `<p>no scripts</p>`);
+const comps = findComponents(path.join(root, "templates"));
+check(comps.length === 2, "two templates with scripts or imports");
+const card = comps.find((c) => c.tag === "product-card");
+check(card && card.script && card.lang === "ts" && card.islands[0] === path.join(root, "templates/islands/star-rating.vue"), "reads a component");
+const only = comps.find((c) => c.tag === "only-islands");
+check(only && !only.script && only.islands.length === 1, "island imports alone are no script");
+
+const cm = componentModule(fs.readFileSync(card.file, "utf8")).code;
+check(cm.startsWith('import { Chart } from "chart.js/auto";\nconst shared = 1;\nexport default ({ el, props'), "hoists imports, then the plain script");
+check(!cm.includes("star-rating") && !cm.includes("no()") && !cm.includes("application/json"), "leaves island imports, inline and data scripts out");
+
+const idx = islandsModule([], comps);
+check((idx.match(/register\("StarRating"/g) || []).length === 1, "an island two components import registers once");
+check(idx.includes('"product-card": () => import(') && idx.includes('product_card.html?live-script&lang.ts'), "registers the component's script");
+check(!idx.includes('"only-islands"'), "no loader for a template without code");
+
+const id = card.file + "?live-script&lang.js";
+check(plugin.resolveId(id) === id, "resolves a script id");
+const loaded = plugin.load.call({ addWatchFile() {} }, path.join(root, "templates/components/only_islands.html") + "?live-script&lang.js");
+check(loaded.code === "export default null;\n", "loads a script module");
 
 fs.rmSync(root, { recursive: true });
 console.log(failed ? `${failed} failed` : "ok");

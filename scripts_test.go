@@ -130,7 +130,7 @@ func TestComponentScriptErrors(t *testing.T) {
 		`<i></i><script setup>onMounted(() => {})</script>`:              `onMounted: setup itself runs when the instance appears`,
 		`<i></i><script setup>onUpdated(() => {})</script>`:              `onUpdated: did you mean onUpdate?`,
 		`<i></i><script setup></script><script setup></script>`:          `a component has one <script setup>`,
-		`<i></i><b></b><script setup>el</script>`:                        `<script setup> runs on the component's root element, and the template has several`,
+		`<i></i><b></b><script setup>el</script>`:                        `a component's <script setup> loads with its root element, and the template has several`,
 		`<i></i><script setup lang="ts">el</script>`:                     `TypeScript needs the Vite plugin`,
 		`<i></i><script setup>import x from "./lib/missing.js"</script>`: `import "./lib/missing.js": lib/missing.js is not in the templates`,
 		`<i></i><script setup>import x from "./lib/x.css"</script>`:      `without the Vite plugin a script imports .js files`,
@@ -166,6 +166,91 @@ func TestLowerCamel(t *testing.T) {
 	for in, want := range map[string]string{"Points": "points", "ID": "id", "URLPath": "urlPath", "x": "x", "HTMLView": "htmlView"} {
 		if got := lowerCamel(in); got != want {
 			t.Errorf("%s: %s, want %s", in, got, want)
+		}
+	}
+}
+
+type ProductCard struct {
+	Component
+	Rating int
+}
+
+var _ = Register[ProductCard]()
+
+type cardPage struct{}
+
+func (p *cardPage) Template() string { return "cards" }
+
+func TestImportedIslands(t *testing.T) {
+	fsys := fstest.MapFS{
+		"cards.html":              {Data: []byte(`<main><x-product-card :rating="4" /></main>`)},
+		"islands/star-rating.vue": {Data: []byte(`<script setup>defineProps(["value"]); defineEmits(["rate"])</script>`)},
+		"product_card.html": {Data: []byte(`<div><StarRating :value=".Rating" load="visible"><b>{{.Rating}}</b></StarRating></div>
+<script setup lang="ts">
+  import StarRating from "../islands/star-rating.vue";
+</script>`)},
+	}
+	fsys["components/product_card.html"] = fsys["product_card.html"]
+	delete(fsys, "product_card.html")
+	e, err := New(Config{Templates: fsys, Vite: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	html, err := e.render(&cardPage{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(html, `<div><div lv-ignore data-lv-island="StarRating" data-lv-load="visible" data-lv-props="{&#34;value&#34;:4}"`) {
+		t.Errorf("render:\n%s", html)
+	}
+	if strings.Contains(html, "data-lv-setup") {
+		t.Errorf("a setup with only island imports marked the root:\n%s", html)
+	}
+	if e.bundle().index != "" {
+		t.Errorf("with Vite the engine serves no scripts")
+	}
+
+	bad := map[string]string{
+		`<div><StarRating :valu=".Rating" /></div><script setup>import StarRating from "../islands/star-rating.vue"</script>`: `has no prop valu`,
+		`<div><StarRating :value=".Rating" /></div>`: `components/product_card.html:1: <StarRating> is not imported; add import StarRating from "../islands/star-rating.vue" to <script setup>`,
+		`<div><Widget /></div>`:                      `<Widget> is not imported; islands are imported in a component's <script setup>`,
+		`<DIV><SPAN></SPAN></DIV>`:                   ``,
+	}
+	for src, want := range bad {
+		fsys["components/product_card.html"] = &fstest.MapFile{Data: []byte(src)}
+		_, err := New(Config{Templates: fsys, Vite: true})
+		switch {
+		case want == "" && err != nil:
+			t.Errorf("%q: %v", src, err)
+		case want != "" && (err == nil || !strings.Contains(err.Error(), want)):
+			t.Errorf("%q: got %v, want %s", src, err, want)
+		}
+	}
+	fsys["components/product_card.html"] = &fstest.MapFile{Data: []byte(`<div></div><script setup>import StarRating from "../islands/star-rating.vue"</script>`)}
+	if _, err := New(Config{Templates: fsys}); err == nil || !strings.Contains(err.Error(), "importing an island needs the Vite plugin") {
+		t.Errorf("without Vite: %v", err)
+	}
+}
+
+func TestPlainScriptMarksRoot(t *testing.T) {
+	fsys := scriptFS("<i></i><script>window.x = 1</script>")
+	e, err := New(Config{Templates: fsys})
+	if err != nil {
+		t.Fatal(err)
+	}
+	html, _ := e.render(&sparkPage{Sales: []float64{1}})
+	if !strings.Contains(html, `<i data-lv-setup="sparkline"></i>`) {
+		t.Errorf("render:\n%s", html)
+	}
+	if !strings.Contains(e.bundle().modules["sparkline"], "window.x = 1\nexport default null;") {
+		t.Errorf("module:\n%s", e.bundle().modules["sparkline"])
+	}
+}
+
+func TestRelPath(t *testing.T) {
+	for _, c := range [][3]string{{"components", "islands/a.vue", "../islands/a.vue"}, {".", "a.vue", "./a.vue"}, {"a/b", "a/c.vue", "../c.vue"}, {"a", "a/x/c.vue", "./x/c.vue"}} {
+		if got := relPath(c[0], c[1]); got != c[2] {
+			t.Errorf("%v: %s", c, got)
 		}
 	}
 }
