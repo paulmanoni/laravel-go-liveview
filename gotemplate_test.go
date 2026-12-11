@@ -196,3 +196,30 @@ func TestComponentTemplateDefines(t *testing.T) {
 		t.Fatalf("got %s, want %s", got, want)
 	}
 }
+
+// A page in a folder answers to its dotted path too, and dict passes
+// several values to a partial.
+func TestDottedNamesAndDict(t *testing.T) {
+	got := renderPage(t, map[string]string{
+		"orders.html":       `{{template "posts.teaser" (dict "Post" .Title "Compact" true)}}`,
+		"posts/teaser.html": `<b>{{.Post}}{{if .Compact}}!{{end}}</b>`,
+		"admin/x/deep.html": `<i>{{.}}</i>`,
+	}, &tplPage{Title: "T"})
+	if !strings.Contains(got, "<b>T!</b>") {
+		t.Fatalf("got %s", got)
+	}
+}
+
+// dump writes a value as Go does, in Config.Dev only.
+func TestDump(t *testing.T) {
+	for dev, want := range map[bool]string{true: `<pre class="dump">7</pre>`, false: `<p></p>`} {
+		e, err := New(Config{Templates: fstest.MapFS{"orders.html": {Data: []byte(`<p>{{dump .N}}</p>`)}}, Dev: dev})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := e.render(&tplPage{N: 7})
+		if err != nil || !strings.Contains(got, want) {
+			t.Errorf("dev %v: %s %v", dev, got, err)
+		}
+	}
+}

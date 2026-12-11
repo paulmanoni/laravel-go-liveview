@@ -1,1 +1,1 @@
-<p>{{route "order" "order" .ID}}|{{url "/about"}}|{{.Name | upper}}|{{seq 3 | join ","}}|{{default "none" .Note}}|{{csrfField}}|{{old "name" .Name}}|{{error "name"}}|{{if auth}}in{{else}}out{{end}}|{{if guest}}guest{{end}}|{{with user}}u{{end}}|{{.Qty}}</p>
+<p>{{route "order" "order" .ID}}|{{url "/about"}}|{{.Name | upper}}|{{seq 3 | join ","}}|{{default "none" .Note}}|{{csrfField}}|{{old "name" .Name}}|{{error "name"}}|{{if auth}}in{{else}}out{{end}}|{{if guest}}guest{{end}}|{{with user}}u{{end}}|{{.Qty}}|{{dump .ID}}</p>{{head "Helpers"}}

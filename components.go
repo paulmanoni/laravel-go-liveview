@@ -60,6 +60,13 @@ func loadTemplates(fsys fs.FS, tracking, vite bool, fo funcOptions) (*template.T
 	comps := registered()
 	set := &templateSet{comps: comps, ctxFuncs: fo.context}
 	t := template.New("").Funcs(builtinFuncs).Funcs(skipFuncs).Funcs(partialFuncs).Funcs(set.funcs())
+	t = t.Funcs(template.FuncMap{"dump": func(v any) template.HTML {
+		// A value as Go writes it, in Config.Dev only.
+		if !fo.dev {
+			return ""
+		}
+		return template.HTML(`<pre class="dump">` + template.HTMLEscapeString(fmt.Sprintf("%#v", v)) + `</pre>`)
+	}})
 	pure, ctxNames := fo.names()
 	t = t.Funcs(fo.pure)
 	if fo.context != nil {
@@ -214,6 +221,7 @@ func loadTemplates(fsys fs.FS, tracking, vite bool, fo funcOptions) (*template.T
 	}
 	sort.Slice(files, func(i, j int) bool { return files[i].name < files[j].name })
 
+	var pagesParsed []string // page files parsed as their page's template
 	for _, f := range files {
 		// A page that imports components is live's; another's errors
 		// wait until it is used as a page.
@@ -294,6 +302,20 @@ func loadTemplates(fsys fs.FS, tracking, vite bool, fo funcOptions) (*template.T
 				return nil, nil, nil, nil, err
 			}
 			continue
+		}
+		if f.tag == "" && (!hasDefine(f.src) || name != f.name) {
+			pagesParsed = append(pagesParsed, f.name)
+		}
+	}
+	// A page in a folder also answers to its dotted path, as the
+	// framework's views do: admin/orders/show.html is admin.orders.show.
+	for _, p := range pagesParsed {
+		dotted := strings.ReplaceAll(strings.TrimSuffix(p, ".html"), "/", ".")
+		if dotted == pageName(p) || t.Lookup(dotted) != nil {
+			continue
+		}
+		if _, err := t.New(dotted).Parse(`{{define "` + dotted + `"}}{{template "` + pageName(p) + `" .}}{{end}}`); err != nil {
+			return nil, nil, nil, nil, err
 		}
 	}
 	for name, err := range broken {

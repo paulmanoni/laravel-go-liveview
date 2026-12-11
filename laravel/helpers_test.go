@@ -63,7 +63,7 @@ func TestFrameworkHelpers(t *testing.T) {
 	if res.StatusCode != 200 {
 		t.Fatalf("%d: %s", res.StatusCode, body)
 	}
-	want := regexp.MustCompile(`<p>http://[^/]+/orders/7\|[^|]*/about\|ANN\|1,2,3\|none\|<input type="hidden" name="_token" value="[^"]+" autocomplete="off">\|ann\|\|out\|guest\|\|0</p>`)
+	want := regexp.MustCompile(`<p>http://[^/]+/orders/7\|[^|]*/about\|ANN\|1,2,3\|none\|<input type="hidden" name="_token" value="[^"]+" autocomplete="off">\|ann\|\|out\|guest\|\|0\|<pre class="dump">7</pre></p><title>Helpers · [^<]*</title>`)
 	if !want.MatchString(body) {
 		t.Fatalf("helpers: %s", body)
 	}

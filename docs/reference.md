@@ -418,8 +418,9 @@ laravel live:dev
   `{{if auth}}`, `{{with user}}`, `{{if can (updatePost .)}}`,
   `{{feature "billing_v2"}}`, `{{.Name | upper}}`, `{{date "Jan 2" .At}}`,
   `{{forHumans .At}}` and the list helpers. They read the page's request
-  on the first render and the socket's on events. Live's own `json` and
-  `list` stay; `shared` and `head` are left out. Your `Funcs` win.
+  on the first render and the socket's on events, as do `{{head "Orders"}}`
+  and `{{dump .Order}}` (with `APP_DEBUG`). Live's own `json` and `list`
+  stay; `shared` is left out. Your `Funcs` win.
 - `APP_DEBUG` turns on template reloading and full error text.
 - `go run ./laravel/example serve` runs the example. It needs an `APP_KEY`;
   then open `http://localhost:8000`.
@@ -560,6 +561,10 @@ It doesn't run again when a dropped connection rejoins.
   functions; its `.` and `$` are the call's data, as in Go. A component's
   template may hold `{{define}}`s and `{{block}}`s too, and a prop takes
   any pipeline (`:items="slice .Rows 0 3"`).
+- A page in a folder also answers to its dotted path, as the framework's
+  views do: `{{template "posts.teaser" .}}` renders `posts/teaser.html`.
+  `dict` passes several values: `(dict "Post" . "Compact" true)`.
+  `{{dump .}}` writes a value as Go does, with `Config.Dev` only.
 - Field typos are caught when the templates load: `{{.Titel}}` in a
   page's or a component's template (on its own dot or `$`) is
   "OrderShow has no field or method Titel (did you mean Title?)". With

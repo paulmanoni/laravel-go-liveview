@@ -1,8 +1,8 @@
 package live
 
 import (
-	"log/slog"
 	"fmt"
+	"log/slog"
 	"reflect"
 	"sort"
 	"text/template/parse"

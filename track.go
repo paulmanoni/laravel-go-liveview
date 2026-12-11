@@ -82,7 +82,7 @@ var pure = map[string]bool{
 	"and": true, "or": true, "not": true, "len": true, "index": true, "slice": true,
 	"eq": true, "ne": true, "lt": true, "le": true, "gt": true, "ge": true,
 	"print": true, "printf": true, "println": true, "html": true, "js": true, "urlquery": true,
-	"json": true, "list": true, "bind": true, "event": true,
+	"json": true, "list": true, "dict": true, "dump": true, "bind": true, "event": true,
 }
 
 // reads walks a part's nodes for what it reads. ok is false when the part

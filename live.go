@@ -214,10 +214,28 @@ var builtinFuncs = template.FuncMap{
 	"lvProps":  setupProps,
 	"bind":     func(field string, v any) Bound { return Bound{Field: field, Value: v} },
 	"list":     func(v ...any) []any { return v },
+	"dict":     dict,
 	"event":    func(name string) Handler { return Handler{Name: name} },
 	"stream":   streamItems,
 	"lvStream": lvStream,
 	"lvBroken": func(msg string) (string, error) { return "", errors.New(msg) },
+}
+
+// dict makes a map of names and values, to pass several to a
+// {{template}}: (dict "Post" . "Compact" true).
+func dict(pairs ...any) (map[string]any, error) {
+	if len(pairs)%2 != 0 {
+		return nil, fmt.Errorf("dict takes names and values in pairs, but has %d arguments", len(pairs))
+	}
+	m := make(map[string]any, len(pairs)/2)
+	for i := 0; i < len(pairs); i += 2 {
+		name, ok := pairs[i].(string)
+		if !ok {
+			return nil, fmt.Errorf("dict's argument %d is a name, so it must be a string, not %T", i+1, pairs[i])
+		}
+		m[name] = pairs[i+1]
+	}
+	return m, nil
 }
 
 func (e *Engine) templates() (*template.Template, error) {

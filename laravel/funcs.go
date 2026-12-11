@@ -7,6 +7,7 @@ import (
 	"html/template"
 	"reflect"
 
+	"go.laravel.com/head"
 	"go.laravel.com/session"
 	"go.laravel.com/validation"
 	"go.laravel.com/view"
@@ -24,7 +25,7 @@ var pureNames = []string{
 // request through their context, used as the framework defines them.
 var ctxNames = []string{
 	"route", "url", "config", "viteAsset", "vendorAsset", "cspNonce",
-	"feature", "user", "forHumans", "compactForHumans", "now",
+	"feature", "user", "forHumans", "compactForHumans", "now", "dump",
 }
 
 // pureFuncs are the framework's pure view helpers, for Config.PureFuncs.
@@ -162,6 +163,19 @@ func contextFuncs(ctx context.Context) template.FuncMap {
 			return nil, err
 		}
 		return s.Get(key), nil
+	}
+	out["head"] = func(title ...string) (h template.HTML, err error) {
+		defer func() {
+			if r := recover(); r != nil {
+				err = fmt.Errorf("livelaravel: head needs the request, but this render has none")
+			}
+		}()
+		var above []head.Head
+		if len(title) > 0 {
+			above = append(above, head.Head{Title: title[0]})
+		}
+		tags, err := head.Render(ctx, above...)
+		return template.HTML(tags), err
 	}
 	out["auth"] = func() bool { return user() != nil }
 	out["guest"] = func() bool { return user() == nil }
