@@ -22,6 +22,11 @@ func TestViteFunc(t *testing.T) {
 	if !strings.Contains(string(got), "http://localhost:5173/resources/js/app.js") {
 		t.Fatal(got)
 	}
+	// Without a build or a dev server, pages still render, as in tests.
+	os.Remove("public/hot")
+	if got, err := withVite(nil)["vite"].(func(...string) (template.HTML, error))("resources/js/app.js"); err != nil || got != "<!-- Vite manifest not found -->" {
+		t.Fatalf("no build: %q %v", got, err)
+	}
 	mine := func() string { return "mine" }
 	if f := withVite(template.FuncMap{"vite": mine})["vite"]; reflect.ValueOf(f).Pointer() != reflect.ValueOf(mine).Pointer() {
 		t.Fatal("the app's own vite func was replaced")
