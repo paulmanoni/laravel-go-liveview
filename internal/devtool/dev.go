@@ -33,6 +33,7 @@ func dev(o *overlay, args []string) error {
 		c.Stdout, c.Stderr = os.Stdout, os.Stderr
 		last := unwatched(o.root)
 		return supervise(c, stop, func() {
+			refreshTypes(o.root)
 			changed, err := o.refresh()
 			if err != nil {
 				fmt.Fprintln(os.Stderr, "live:", err)
@@ -89,6 +90,7 @@ func dev(o *overlay, args []string) error {
 		case <-tick.C:
 			if s := stamp(o.root); s != last {
 				last = s
+				refreshTypes(o.root)
 				if _, err := o.refresh(); err != nil {
 					fmt.Fprintln(os.Stderr, "live:", err)
 				}

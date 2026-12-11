@@ -224,6 +224,7 @@ func (s *lsp) publish(uri, text string) {
 	diags := []map[string]any{}
 	if text != "" {
 		ds := append(s.diagnose(text), s.diagnoseEvents(uri, text)...)
+		ds = append(ds, s.diagnoseSetup(uri, text)...)
 		for _, d := range append(ds, s.diagnoseFields(uri, text)...) {
 			diags = append(diags, map[string]any{
 				"range": rng{offsetPos(text, d.at), offsetPos(text, d.to)}, "severity": 1,
@@ -279,6 +280,9 @@ func (s *lsp) completion(p docPos) any {
 	comps := s.components()
 	items := []map[string]any{}
 
+	if items, ok := s.setupCompletion(p.TextDocument.URI, text, off); ok {
+		return items
+	}
 	if fs, ok := s.fieldCompletion(p.TextDocument.URI, text, off); ok {
 		if fs == nil {
 			fs = items
@@ -398,6 +402,13 @@ func (s *lsp) at(p docPos) (*compInfo, *propInfo, int, int) {
 }
 
 func (s *lsp) hover(p docPos) any {
+	if v, at, to, ok := s.setupHover(p.TextDocument.URI, s.docs[p.TextDocument.URI], posOffset(s.docs[p.TextDocument.URI], p.Position)); ok {
+		text := s.docs[p.TextDocument.URI]
+		return map[string]any{
+			"contents": map[string]any{"kind": "markdown", "value": v},
+			"range":    rng{offsetPos(text, at), offsetPos(text, to)},
+		}
+	}
 	if f, m, at, to := s.fieldAt(p.TextDocument.URI, posOffset(s.docs[p.TextDocument.URI], p.Position)); f != nil || m != nil {
 		text := s.docs[p.TextDocument.URI]
 		v, doc := "", ""

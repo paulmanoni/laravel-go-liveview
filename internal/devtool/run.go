@@ -12,7 +12,7 @@ import (
 )
 
 // Usage is the command line Run accepts.
-const Usage = "live dev | lsp | build | run | test | vet | install | list | overlay | clean [go args]"
+const Usage = "live dev | lsp | types | build | run | test | vet | install | list | overlay | clean [go args]"
 
 // ErrUsage is returned for an unknown command.
 var ErrUsage = errors.New("usage: " + Usage)
@@ -29,6 +29,13 @@ func Run(cmd string, args []string) error {
 	}
 	ov := newOverlay(root)
 	switch cmd {
+	case "types":
+		n, err := writeTypes(root)
+		if err != nil {
+			return err
+		}
+		fmt.Printf("live: wrote .live/types for %d components\n", n)
+		return nil
 	case "overlay":
 		if _, err := ov.refresh(); err != nil {
 			return err

@@ -36,6 +36,7 @@ type componentScript struct {
 	setupLine    int
 	plainLine    int
 	hasSetup     bool
+	setupSrc     string           // <script setup src="./x.js">: the file, in the templates
 	islands      []importedIsland // islands setup imports, by tag
 }
 
@@ -123,7 +124,30 @@ func extractScripts(file, tag, src string, vite bool) (string, *componentScript,
 			continue
 		}
 		if setup && hasSrc {
-			return "", nil, fmt.Errorf("%s:%d: <script setup src>: write the setup code in the template for now", file, ln)
+			spec := ""
+			for _, a := range t.attrs {
+				if strings.ToLower(a.name) == "src" {
+					spec = a.value
+				}
+			}
+			if !strings.HasPrefix(spec, "./") && !strings.HasPrefix(spec, "../") {
+				return "", nil, fmt.Errorf("%s:%d: <script setup src=%q>: name a file beside the template, like ./%s.ts", file, ln, spec, tag)
+			}
+			if ext := path.Ext(spec); ext != ".js" && ext != ".mjs" && !(vite && (ext == ".ts" || ext == ".mts")) {
+				return "", nil, fmt.Errorf("%s:%d: <script setup src=%q>: a .js file, or with the Vite plugin (Config.Vite) a .ts file", file, ln, spec)
+			}
+			if strings.TrimSpace(body) != "" {
+				return "", nil, fmt.Errorf("%s:%d: <script setup src> has code inside; keep the code in %s", file, ln, spec)
+			}
+			if cs.hasSetup {
+				return "", nil, fmt.Errorf("%s:%d: a component has one <script setup>; merge the two", file, ln)
+			}
+			cs.hasSetup, cs.setupSrc, cs.setupLine = true, path.Join(path.Dir(file), spec), 1
+			out.WriteString(src[last:i])
+			out.WriteString(strings.Repeat("\n", strings.Count(src[i:closeEnd], "\n")))
+			last = closeEnd
+			i = closeEnd - 1
+			continue
 		}
 		if hasSrc || !jsTypes[typ] {
 			i = closeEnd - 1
@@ -157,7 +181,7 @@ func extractScripts(file, tag, src string, vite bool) (string, *componentScript,
 	}
 	out.WriteString(src[last:])
 	text := out.String()
-	if cs.hasSetup {
+	if cs.hasSetup && cs.setupSrc == "" {
 		cs.takeIslandImports()
 		if len(cs.islands) > 0 && !vite {
 			is := cs.islands[0]
@@ -378,6 +402,10 @@ func (cs *componentScript) check(ct *componentType, uses *[]handlerUse) error {
 		return nil
 	}
 	body := stripJSComments(cs.setup)
+	file := cs.file
+	if cs.setupSrc != "" {
+		file = cs.setupSrc
+	}
 	keys := ct.propKeys()
 	known := map[string]bool{}
 	for _, k := range keys {
@@ -390,7 +418,7 @@ func (cs *componentScript) check(ct *componentType, uses *[]handlerUse) error {
 			if hint == "" && len(keys) > 0 {
 				hint = "; its props are " + strings.Join(keys, ", ")
 			}
-			return fmt.Errorf("%s:%d: props.%s: %s has no prop %s%s", cs.file, cs.setupLine+strings.Count(body[:m[0]], "\n"), name, ct.typ.Name(), name, hint)
+			return fmt.Errorf("%s:%d: props.%s: %s has no prop %s%s", file, cs.setupLine+strings.Count(body[:m[0]], "\n"), name, ct.typ.Name(), name, hint)
 		}
 	}
 	for _, m := range vueHook.FindAllStringSubmatchIndex(body, -1) {
@@ -398,10 +426,10 @@ func (cs *componentScript) check(ct *componentType, uses *[]handlerUse) error {
 		if regexp.MustCompile(`\b(function|const|let|var)\s+` + name + `\b`).MatchString(body) {
 			continue
 		}
-		return fmt.Errorf("%s:%d: %s: %s", cs.file, cs.setupLine+strings.Count(body[:m[0]], "\n"), name, vueHooks[name])
+		return fmt.Errorf("%s:%d: %s: %s", file, cs.setupLine+strings.Count(body[:m[0]], "\n"), name, vueHooks[name])
 	}
 	for _, m := range pushUse.FindAllStringSubmatchIndex(body, -1) {
-		*uses = append(*uses, handlerUse{name: body[m[2]:m[3]], nargs: -1, file: cs.file, line: cs.setupLine + strings.Count(body[:m[0]], "\n")})
+		*uses = append(*uses, handlerUse{name: body[m[2]:m[3]], nargs: -1, file: file, line: cs.setupLine + strings.Count(body[:m[0]], "\n")})
 	}
 	return nil
 }
@@ -489,9 +517,12 @@ func bundleScripts(prefix string, fsys fs.FS, scripts []*componentScript) (*scri
 		if cs.plainLine != 0 {
 			m.WriteString(cs.plain + "\n")
 		}
-		if cs.hasSetup {
+		switch {
+		case cs.setupSrc != "":
+			m.WriteString("export { default } from " + strconv.Quote(relPath(path.Dir(cs.file), cs.setupSrc)) + ";\n")
+		case cs.hasSetup:
 			m.WriteString("export default ({ el, props, onUpdate, onDestroy, onDisconnect, onReconnect, push }) => {" + setup + "};\n")
-		} else {
+		default:
 			m.WriteString("export default null;\n")
 		}
 		src, err := b.rewriteImports(prefix, fsys, cs.file, m.String())

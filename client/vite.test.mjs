@@ -84,6 +84,9 @@ check(plugin.resolveId(id) === id, "resolves a script id");
 const loaded = plugin.load.call({ addWatchFile() {} }, path.join(root, "templates/components/only_islands.html") + "?live-script&lang.js");
 check(loaded.code === "export default null;\n", "loads a script module");
 
+const fromFile = componentModule(`<canvas></canvas>\n<script setup src="./chart.ts"></script>\n<script>const a = 1;</script>`).code;
+check(fromFile === 'const a = 1;\nexport { default } from "./chart.ts";\n', "setup src re-exports the file");
+
 fs.rmSync(root, { recursive: true });
 console.log(failed ? `${failed} failed` : "ok");
 process.exit(failed ? 1 : 0);

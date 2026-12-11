@@ -254,3 +254,37 @@ func TestRelPath(t *testing.T) {
 		}
 	}
 }
+
+func TestSetupSrc(t *testing.T) {
+	fsys := scriptFS("<canvas></canvas>\n<script setup src=\"./sparkline.js\"></script>\n<script>const shared = 1</script>")
+	fsys["sparkline.js"] = &fstest.MapFile{Data: []byte("/** @type {import('./.live/types/sparkline').Setup} */\nexport default ({ el, props }) => { el.title = props.title; };\n")}
+	e, err := New(Config{Templates: fsys})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mod := e.bundle().modules["sparkline"]
+	if !strings.Contains(mod, "const shared = 1\nexport { default } from \"/_live/f/sparkline.js\";") || e.bundle().files["sparkline.js"] == "" {
+		t.Errorf("module:\n%s", mod)
+	}
+	html, _ := e.render(&sparkPage{Sales: []float64{1}})
+	if !strings.Contains(html, `<canvas data-lv-setup="sparkline" data-lv-props=`) {
+		t.Errorf("render:\n%s", html)
+	}
+
+	fsys["sparkline.js"] = &fstest.MapFile{Data: []byte("export default ({ el, props }) => {\n  props.titel;\n};\n")}
+	if _, err := New(Config{Templates: fsys}); err == nil || !strings.Contains(err.Error(), "sparkline.js:2: props.titel: Sparkline has no prop titel (did you mean title?)") {
+		t.Errorf("checks the file: %v", err)
+	}
+	for src, want := range map[string]string{
+		`<i></i><script setup src="./sparkline.ts"></script>`:  `a .js file, or with the Vite plugin`,
+		`<i></i><script setup src="sparkline.js"></script>`:    `name a file beside the template`,
+		`<i></i><script setup src="./missing.js"></script>`:    `missing.js is not in the templates`,
+		`<i></i><script setup src="./sparkline.js">x</script>`: `has code inside`,
+	} {
+		fsys := scriptFS(src)
+		fsys["sparkline.js"] = &fstest.MapFile{Data: []byte("export default () => {}")}
+		if _, err := New(Config{Templates: fsys}); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: %v, want %s", src, err, want)
+		}
+	}
+}

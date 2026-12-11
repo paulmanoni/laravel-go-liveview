@@ -29,6 +29,7 @@ type compInfo struct {
 
 type propInfo struct {
 	Name, Field, Type string
+	JSON              string // its json tag's name, if any
 	Required          bool
 	Default           string
 	HasDefault        bool
@@ -152,6 +153,9 @@ func fileComponents(path string) []*compInfo {
 						continue
 					}
 					p := propInfo{Name: prop, Field: name.Name, Type: typ, Required: hasOption(opts, "required")}
+					if j, ok := tag.Lookup("json"); ok {
+						p.JSON, _, _ = strings.Cut(j, ",")
+					}
 					p.Default, p.HasDefault = tag.Lookup("default")
 					p.Doc = strings.TrimSpace(fld.Doc.Text())
 					if p.Doc == "" {
