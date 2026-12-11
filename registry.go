@@ -111,7 +111,8 @@ var registry = struct {
 }{byTag: map[string]*componentType{}}
 
 // Register makes T, a struct embedding Component or LiveComponent,
-// available in templates as <x-t> (CartItem is x-cart-item). Call it next
+// available to templates that import it: CartItem is <CartItem> after
+// import CartItem from "./cart_item" in <script setup>. Call it next
 // to the type, once: var _ = live.Register[CartItem]()
 //
 // Register panics when T is not a component, or when another type
@@ -128,7 +129,7 @@ func Register[T any]() struct{} {
 		if prev.typ == t {
 			return struct{}{}
 		}
-		panic(fmt.Sprintf("live: <x-%s> is both %s and %s; rename one", ct.tag, typeName(prev.typ), typeName(t)))
+		panic(fmt.Sprintf("live: %s and %s both have the template %s.html; rename one", typeName(prev.typ), typeName(t), strings.ReplaceAll(ct.tag, "-", "_")))
 	}
 	registry.byTag[ct.tag] = ct
 	return struct{}{}

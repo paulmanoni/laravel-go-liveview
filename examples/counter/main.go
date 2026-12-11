@@ -37,7 +37,7 @@ func (c *Counter) SetStep(ctx context.Context, f struct{ Step string }) error {
 	return nil
 }
 
-// Card and Button are components: <x-card> and <x-button> in the views,
+// Card and Button are components: <Card> and <Button> in the views,
 // with templates in views/components/.
 type Card struct {
 	live.Component

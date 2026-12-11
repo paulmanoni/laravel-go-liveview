@@ -1,8 +1,13 @@
-<x-card title="Counter">
+<script setup>
+  import Card from "./components/card"
+  import Button from "./components/button"
+</script>
+
+<Card title="Counter">
   <p>Count: <span id="count">{{.Count}}</span></p>
-  <x-button variant="primary" @click="Add(1)">+1</x-button>
-  <x-button @click="Add(-1)">-1</x-button>
-  <x-button @click="js.toggle('#help')">Help</x-button>
+  <Button variant="primary" @click="Add(1)">+1</Button>
+  <Button @click="Add(-1)">-1</Button>
+  <Button @click="js.toggle('#help')">Help</Button>
   <p id="help" hidden>Click the buttons, or type a number and press Enter.</p>
 
   <x-slot:footer>
@@ -10,4 +15,4 @@
     <input name="step" placeholder="step" @input.debounce.200ms="SetStep">
     <span id="step">{{.Step}}</span>
   </x-slot:footer>
-</x-card>
+</Card>

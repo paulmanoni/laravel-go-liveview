@@ -16,7 +16,7 @@ import (
 )
 
 // lsp is `live lsp`: a language server for templates over stdio. It
-// completes <x-…> tags and their props, shows a prop's Go type and doc
+// completes component tags (adding their import) and their props, shows a prop's Go type and doc
 // on hover, jumps from a tag or prop to its Go struct or field, and
 // reports unknown components and missing required props as you type.
 // Components are read from the module's Go source, so a new struct or
@@ -224,6 +224,7 @@ func (s *lsp) publish(uri, text string) {
 	diags := []map[string]any{}
 	if text != "" {
 		ds := append(s.diagnose(text), s.diagnoseEvents(uri, text)...)
+		ds = append(ds, s.diagnoseImports(uri, text)...)
 		ds = append(ds, s.diagnoseSetup(uri, text)...)
 		for _, d := range append(ds, s.diagnoseFields(uri, text)...) {
 			diags = append(diags, map[string]any{
@@ -245,18 +246,29 @@ type diag struct {
 func (s *lsp) diagnose(text string) []diag {
 	comps := s.components()
 	var out []diag
+	imported := map[string]bool{}
+	for _, im := range importsOf(text) {
+		imported[im.name] = !isIslandSpec(im.spec)
+	}
 	for _, t := range scanTags(text) {
 		name := t.component()
-		if name == "" {
-			continue
+		if name == "" || strings.HasPrefix(t.name, "x-") {
+			continue // diagnoseImports
+		}
+		if ok, in := imported[t.name]; in && !ok {
+			continue // an island
 		}
 		c, ok := comps[name]
 		if !ok {
-			msg := fmt.Sprintf("<%s>: no component %q", t.name, name)
-			if dm := didYouMean(name, sortedTags(comps)); dm != "" {
-				msg += fmt.Sprintf(" (did you mean x-%s?)", dm)
+			msg := fmt.Sprintf("<%s>: no component %s", t.name, t.name)
+			var names []string
+			for _, tag := range sortedTags(comps) {
+				names = append(names, comps[tag].Name)
+			}
+			if dm := didYouMean(t.name, names); dm != "" {
+				msg += fmt.Sprintf(" (did you mean %s?)", dm)
 			} else {
-				msg += fmt.Sprintf(": define a struct %s embedding live.Component", pascal(name))
+				msg += fmt.Sprintf(": define a struct %s embedding live.Component", t.name)
 			}
 			out = append(out, diag{t.nameAt, t.nameTo, msg})
 			continue
@@ -290,19 +302,32 @@ func (s *lsp) completion(p docPos) any {
 		return fs
 	}
 
-	// A tag name being typed: after '<', or inside <x-….
+	// A component tag being typed: after '<', capitalized. Picking one
+	// adds its import.
 	i := off
 	for i > 0 && isNameByte(text[i-1]) {
 		i--
 	}
-	if i > 0 && text[i-1] == '<' && (strings.HasPrefix("x-", text[i:off]) || strings.HasPrefix(text[i:off], "x-")) {
+	if i > 0 && text[i-1] == '<' && (i == off || text[i] >= 'A' && text[i] <= 'Z') {
 		r := rng{offsetPos(text, i), p.Position}
+		imported := map[string]bool{}
+		for _, im := range importsOf(text) {
+			imported[im.name] = true
+		}
+		own := s.fileComponent(p.TextDocument.URI)
 		for _, tag := range sortedTags(comps) {
 			c := comps[tag]
-			items = append(items, map[string]any{
-				"label": "x-" + tag, "kind": 10, "detail": c.Name + kindLabel(c),
-				"documentation": c.Doc, "textEdit": map[string]any{"range": r, "newText": "x-" + tag},
-			})
+			item := map[string]any{
+				"label": c.Name, "kind": 10, "detail": c.Name + kindLabel(c),
+				"documentation": c.Doc, "textEdit": map[string]any{"range": r, "newText": c.Name},
+			}
+			if !imported[c.Name] && (own == nil || own.Name != c.Name) {
+				if l := s.importLine(p.TextDocument.URI, tag); l != "" {
+					item["additionalTextEdits"] = []any{importEdit(text, l)}
+					item["detail"] = l
+				}
+			}
+			items = append(items, item)
 		}
 		return items
 	}
@@ -311,7 +336,7 @@ func (s *lsp) completion(p docPos) any {
 		return ev
 	}
 
-	// A prop inside an <x-…> tag, outside any attribute value.
+	// A prop inside a component tag, outside any attribute value.
 	for _, t := range scanTags(text) {
 		if off <= t.nameTo || off >= t.end && t.end != len(text) {
 			continue
@@ -455,7 +480,7 @@ func (s *lsp) hover(p docPos) any {
 			b.WriteString("\n\n" + pr.Doc)
 		}
 	} else {
-		fmt.Fprintf(&b, "```go\ntype %s struct // <x-%s>%s\n```\n", c.Name, c.Tag, kindLabel(c))
+		fmt.Fprintf(&b, "```go\ntype %s struct //%s\n```\n", c.Name, kindLabel(c))
 		if c.Doc != "" {
 			b.WriteString(c.Doc + "\n\n")
 		}

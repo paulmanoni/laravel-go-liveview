@@ -49,7 +49,7 @@ const sparklineHTML = `<canvas attrs width="120" class="spark"></canvas>
 
 func scriptFS(spark string) fstest.MapFS {
 	return fstest.MapFS{
-		"spark.html":           {Data: []byte(`<main>{{range .Sales}}<x-sparkline :points="list ." />{{end}}<script src="/x.js"></script><script type="application/json">{"a":1}</script></main>`)},
+		"spark.html":           {Data: []byte(`<script setup>import Sparkline from "./sparkline"</script><main>{{range .Sales}}<Sparkline :points="list ." />{{end}}<script src="/x.js"></script><script type="application/json">{"a":1}</script></main>`)},
 		"sparkline.html":       {Data: []byte(spark)},
 		"tally.html":           {Data: []byte(`<b>{{.N}}</b>`)},
 		"lib/draw.js":          {Data: []byte(`import { util } from "./util.js"; export const draw = () => util;`)},
@@ -183,7 +183,7 @@ func (p *cardPage) Template() string { return "cards" }
 
 func TestImportedIslands(t *testing.T) {
 	fsys := fstest.MapFS{
-		"cards.html":              {Data: []byte(`<main><x-product-card :rating="4" /></main>`)},
+		"cards.html":              {Data: []byte(`<script setup>import ProductCard from "./components/product_card"</script><main><ProductCard :rating="4" /></main>`)},
 		"islands/star-rating.vue": {Data: []byte(`<script setup>defineProps(["value"]); defineEmits(["rate"])</script>`)},
 		"product_card.html": {Data: []byte(`<div><StarRating :value=".Rating" load="visible"><b>{{.Rating}}</b></StarRating></div>
 <script setup lang="ts">
@@ -213,7 +213,7 @@ func TestImportedIslands(t *testing.T) {
 	bad := map[string]string{
 		`<div><StarRating :valu=".Rating" /></div><script setup>import StarRating from "../islands/star-rating.vue"</script>`: `has no prop valu`,
 		`<div><StarRating :value=".Rating" /></div>`: `components/product_card.html:1: <StarRating> is not imported; add import StarRating from "../islands/star-rating.vue" to <script setup>`,
-		`<div><Widget /></div>`:                      `<Widget> is not imported; islands are imported in a component's <script setup>`,
+		`<div><Widget /></div>`:                      `<Widget> is not imported; components and islands are imported in <script setup>`,
 		`<DIV><SPAN></SPAN></DIV>`:                   ``,
 	}
 	for src, want := range bad {
@@ -226,7 +226,7 @@ func TestImportedIslands(t *testing.T) {
 			t.Errorf("%q: got %v, want %s", src, err, want)
 		}
 	}
-	fsys["components/product_card.html"] = &fstest.MapFile{Data: []byte(`<div></div><script setup>import StarRating from "../islands/star-rating.vue"</script>`)}
+	fsys["components/product_card.html"] = &fstest.MapFile{Data: []byte(`<div><StarRating /></div><script setup>import StarRating from "../islands/star-rating.vue"</script>`)}
 	if _, err := New(Config{Templates: fsys}); err == nil || !strings.Contains(err.Error(), "importing an island needs the Vite plugin") {
 		t.Errorf("without Vite: %v", err)
 	}

@@ -26,6 +26,7 @@ import (
 	"io/fs"
 	"net/http"
 	"reflect"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -52,8 +53,12 @@ type Config struct {
 	// Funcs are added to the templates' function map.
 	Funcs template.FuncMap
 
-	// Layout is the template that wraps a page on its first render. It
-	// receives a LayoutData. Empty uses a minimal built-in document.
+	// Layout is the component that wraps a page on its first render: the
+	// struct's name, like "AppLayout". Its Children is the page, its
+	// Title (if any) the page's Title(), and the page's scripts go in its
+	// <head>, before its own (after an import map). Its own scripts stay
+	// where they are. Empty uses the component Layout if there
+	// is one, else a minimal built-in document.
 	Layout string
 
 	// Prefix is where Runtime is mounted; "/_live" when empty.
@@ -116,7 +121,9 @@ type Engine struct {
 	statics staticTable // every frame's statics, once per process
 
 	scriptsMu sync.Mutex
-	scripts   *scriptBundle // the component scripts, served under Prefix
+	brokenMu  sync.Mutex
+	broken    map[string]error // pages that did not load, by name
+	scripts   *scriptBundle    // the component scripts, served under Prefix
 }
 
 type pendingSession struct {
@@ -142,16 +149,24 @@ func New(cfg Config) (*Engine, error) {
 	if err != nil {
 		return nil, err
 	}
+	if ct, err := layoutOf(cfg.Layout); err != nil {
+		return nil, err
+	} else if ct != nil && t.Lookup("x-"+ct.tag) == nil {
+		return nil, fmt.Errorf("live: the layout %s has no template: add %s.html", ct.typ.Name(), strings.ReplaceAll(ct.tag, "-", "_"))
+	}
 	e.tmpl = t
 	go e.sweep()
 	return e, nil
 }
 
 func (e *Engine) parse() (*template.Template, error) {
-	t, handlers, scripts, err := loadTemplates(e.cfg.Templates, !e.cfg.NoTracking, e.cfg.Vite, e.cfg.Funcs)
+	t, handlers, scripts, broken, err := loadTemplates(e.cfg.Templates, !e.cfg.NoTracking, e.cfg.Vite, e.cfg.Funcs)
 	if err != nil {
 		return nil, err
 	}
+	e.brokenMu.Lock()
+	e.broken = broken
+	e.brokenMu.Unlock()
 	if e.handlers == nil {
 		e.handlers = handlers
 	}
@@ -185,6 +200,7 @@ var builtinFuncs = template.FuncMap{
 	"event":    func(name string) Handler { return Handler{Name: name} },
 	"stream":   streamItems,
 	"lvStream": lvStream,
+	"lvBroken": func(msg string) (string, error) { return "", errors.New(msg) },
 }
 
 func (e *Engine) templates() (*template.Template, error) {
@@ -274,19 +290,89 @@ func (e *Engine) writeDocument(w http.ResponseWriter, page any, content string) 
 		Script:  e.bundle().scriptTag(e.cfg.Prefix) + template.HTML(`<script defer src="`+template.HTMLEscapeString(e.cfg.Prefix)+`/live.js"></script>`),
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	if e.cfg.Layout == "" {
+	ct, err := layoutOf(e.cfg.Layout)
+	if err != nil {
+		return err
+	}
+	if ct == nil {
 		return defaultLayout.Execute(w, data)
 	}
 	t, err := e.templates()
 	if err != nil {
 		return err
 	}
-	var b strings.Builder
-	if err := executeTo(t, &b, e.cfg.Layout, data); err != nil {
+	v, err := ct.newInstance(context.Background())
+	if err != nil {
 		return err
 	}
-	_, err = io.WriteString(w, stripMarkers(b.String()))
+	sv := v.Elem()
+	sv.Field(ct.slots[""]).SetString(content)
+	if f := sv.FieldByName("Title"); f.IsValid() && f.Kind() == reflect.String && data.Title != "" {
+		f.SetString(data.Title)
+	}
+	r := &renderPass{ctx: context.Background(), seen: map[string]bool{}, count: map[string]int{}}
+	out, err := e.execute(t, r, "x-"+ct.tag, v.Interface(), "", "")
+	if err != nil {
+		return err
+	}
+	out = stripMarkers(out)
+	out = withScripts(out, string(data.Script))
+	_, err = io.WriteString(w, out)
 	return err
+}
+
+// withScripts puts the page's scripts in a layout's <head>: before its
+// first script that is no import map, so Live is there for it, else at
+// the end.
+func withScripts(doc, scripts string) string {
+	lower := strings.ToLower(doc)
+	end := strings.Index(lower, "</head>")
+	if end < 0 {
+		return scripts + doc
+	}
+	for i := strings.Index(lower, "<head"); i >= 0 && i < end; {
+		k := strings.Index(lower[i+1:end], "<script")
+		if k < 0 {
+			break
+		}
+		i += 1 + k
+		tagEnd := strings.IndexByte(lower[i:], '>')
+		if tagEnd < 0 {
+			break
+		}
+		if !strings.Contains(lower[i:i+tagEnd], "importmap") {
+			return doc[:i] + scripts + doc[i:]
+		}
+	}
+	return doc[:end] + scripts + doc[end:]
+}
+
+// layoutOf is the layout component name picks: a registered struct with
+// a Children slot. "" is Layout's, if registered, else none.
+func layoutOf(name string) (*componentType, error) {
+	comps := registered()
+	if name == "" {
+		if ct := comps["layout"]; ct != nil {
+			if _, ok := ct.slots[""]; ok {
+				return ct, nil
+			}
+		}
+		return nil, nil
+	}
+	ct := comps[kebab(name)]
+	if ct == nil || ct.typ.Name() != name {
+		names := make([]string, 0, len(comps))
+		for _, c := range comps {
+			names = append(names, c.typ.Name())
+		}
+		sort.Strings(names)
+		return nil, fmt.Errorf("live: Config.Layout %q: no component %s%s; a layout is a component: type %s struct { live.Component; Title string; Children live.Node }, with %s.html writing {{.Children}} in its <body>",
+			name, name, didYouMean(name, names), pascal(name), strings.ReplaceAll(kebab(pascal(name)), "-", "_"))
+	}
+	if _, ok := ct.slots[""]; !ok {
+		return nil, fmt.Errorf("live: the layout %s has no Children live.Node field, for the page", name)
+	}
+	return ct, nil
 }
 
 var defaultLayout = template.Must(template.New("layout").Parse(`<!doctype html>
@@ -381,6 +467,12 @@ func newID() string {
 // checkHandlers checks the @event handlers a page's template file names
 // against the page's methods.
 func (e *Engine) checkHandlers(page any) error {
+	e.brokenMu.Lock()
+	err := e.broken[templateName(page)]
+	e.brokenMu.Unlock()
+	if err != nil {
+		return err
+	}
 	return checkUses(reflect.TypeOf(page), e.handlers[templateName(page)+".html"])
 }
 

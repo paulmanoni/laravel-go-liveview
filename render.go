@@ -116,7 +116,7 @@ func (s *templateSet) funcs() template.FuncMap {
 func (s *templateSet) xnew(root, dot any, tag, site string, kv ...any) (any, error) {
 	ct := s.comps[tag]
 	if ct == nil {
-		return nil, fmt.Errorf("live: no component <x-%s>", tag)
+		return nil, fmt.Errorf("live: no component %s", pascal(tag))
 	}
 	f, err := frameOf(root)
 	if err != nil {
@@ -143,7 +143,7 @@ func (s *templateSet) xnew(root, dot any, tag, site string, kv ...any) (any, err
 			id += fmt.Sprintf("@%d", r.count[id])
 		}
 		if r.seen[id] {
-			return nil, fmt.Errorf("live: <x-%s key=%q> is used twice in one list; keys must be unique", tag, fmt.Sprint(key))
+			return nil, fmt.Errorf("live: <%s key=%q> is used twice in one list; keys must be unique", ct.typ.Name(), fmt.Sprint(key))
 		}
 		r.seen[id] = true
 		path = id
@@ -232,7 +232,7 @@ func (s *templateSet) xnew(root, dot any, tag, site string, kv ...any) (any, err
 			}
 			cv, err := convert(f.Type(), val)
 			if err != nil {
-				return nil, fmt.Errorf("<x-%s %s>: a %s doesn't fit %s.%s, a %s", tag, k, rv.Type(), ct.typ.Name(), ct.typ.Field(p.index).Name, f.Type())
+				return nil, fmt.Errorf("<%s %s>: a %s doesn't fit %s.%s, a %s", ct.typ.Name(), k, rv.Type(), ct.typ.Name(), ct.typ.Field(p.index).Name, f.Type())
 			}
 			f.Set(cv)
 		}

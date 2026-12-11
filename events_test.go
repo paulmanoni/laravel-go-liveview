@@ -2,6 +2,7 @@ package live
 
 import (
 	"context"
+	"sort"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -23,7 +24,20 @@ func engineWith(t *testing.T, files map[string]string) (*Engine, error) {
 	for k, v := range files {
 		fsys[k] = &fstest.MapFile{Data: []byte(v)}
 	}
-	return New(Config{Templates: fsys})
+	e, err := New(Config{Templates: fsys})
+	if err != nil {
+		return nil, err
+	}
+	// A page's own errors wait until it is used: use them all.
+	names := make([]string, 0, len(e.broken))
+	for name := range e.broken {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		return e, e.broken[name]
+	}
+	return e, nil
 }
 
 func TestEventAttrs(t *testing.T) {
@@ -32,7 +46,8 @@ func TestEventAttrs(t *testing.T) {
 <input @input.debounce.250ms="Search" name="q">
 <button @click="js.toggle('#menu'); Save" @keydown.enter.prevent="Save">save</button>
 <a lv:click="Move(1, 'two')">x</a>
-<x-button @click="Save">ok</x-button>
+<Button @click="Save">ok</Button>
+<script setup>import Button from "./components/button"</script>
 <script>if (a<b && c>d) { x = "@click" }</script>`,
 	}
 	for k, v := range shopComponents {

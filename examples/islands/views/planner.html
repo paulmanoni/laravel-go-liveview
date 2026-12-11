@@ -1,34 +1,6 @@
-{{define "layout"}}<!doctype html>
-<html><head><meta charset="utf-8"><title>{{.Title}}</title>
-<script type="importmap">{"imports": {"vue": "https://unpkg.com/vue@3/dist/vue.esm-browser.prod.js"}}</script>
-{{.Script}}
-<script type="module">
-  import { createApp, h, reactive } from "vue";
-  import { vueIsland } from "/_live/vue.js";
-
-  // A Vue component written without a build step; a .vue file works the same through Vite.
-  const Week = {
-    props: ["days", "picked", "onBook"],
-    emits: ["update:picked"],
-    setup(props, { emit }) {
-      return () => h("div", { class: "week" }, props.days.map((d) =>
-        h("button", {
-          "data-day": d,
-          class: d === props.picked ? "picked" : "",
-          onClick: () => emit("update:picked", d),
-          onDblclick: () => props.onBook(d),
-        }, d)));
-    },
-  };
-  Live.island("Week", vueIsland({ createApp, h, reactive }, Week));
-</script>
-</head><body>{{.Content}}</body></html>{{end}}
-
-{{define "planner"}}
 <main>
   <p>Picked: <strong id="picked">{{or .Picked "none"}}</strong></p>
   <p>Booked: <span id="booked">{{range .Booked}}{{.}} {{end}}</span></p>
   <island:week :days=".Days" bind:picked="Picked" @book="Book" />
   <button lv-click="Clear">Clear from the server</button>
 </main>
-{{end}}

@@ -1,7 +1,12 @@
+<script setup>
+  import Card from "./components/card"
+  import Tally from "./components/tally"
+</script>
+
 <main>
-  <x-card title="Tallies">
-    <x-tally label="Apples" @changed="Changed" />
-    <x-tally label="Pears" @changed="Changed" />
-  </x-card>
+  <Card title="Tallies">
+    <Tally label="Apples" @changed="Changed" />
+    <Tally label="Pears" @changed="Changed" />
+  </Card>
   <p>Total: <span id="total">{{.Total}}</span> <button @click="Reset">Reset total</button></p>
 </main>

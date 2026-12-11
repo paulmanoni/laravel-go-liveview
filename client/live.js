@@ -558,7 +558,7 @@
           push: (name, args) => root.lvSend({ t: "event", c: scope(root, el), name, args: args || {} }),
         });
         inst.ready = true;
-      }).catch((e) => console.error("live: <x-" + tag + "> script:", e));
+      }).catch((e) => console.error("live: the script of component " + tag + ":", e));
     }
   }
 

@@ -7,15 +7,18 @@ import (
 	"io/fs"
 	"path"
 	"reflect"
+	"regexp"
 	"slices"
 	"sort"
 	"strconv"
 	"strings"
 )
 
-// Components are Go structs with a template each, used as tags:
+// Components are Go structs with a template each, used as tags by the
+// templates that import them (see imports.go):
 //
-//	card.html     <x-card title="Orders" class="wide">…</x-card>
+//	<script setup>import Card from "./card"</script>
+//	<Card title="Orders" class="wide">…</Card>
 //
 // card.html is the template of the Card struct: beside it, in any folder,
 // or under components/.
@@ -36,11 +39,16 @@ type componentFile struct {
 	rootTag string // the element extra attributes land on; "" if none
 }
 
-// loadTemplates reads pages (other *.html at the root) and the templates of
-// registered components (<name>.html anywhere, components/**/*.html), compiles component tags
+// loadTemplates reads the templates of registered components
+// (<name>.html anywhere) and pages (the other *.html, in any folder but a
+// components one, named by their base name), compiles component tags
 // and @event attributes, and parses the result.
-func loadTemplates(fsys fs.FS, tracking, vite bool, funcs ...template.FuncMap) (*template.Template, map[string][]handlerUse, []*componentScript, error) {
+func loadTemplates(fsys fs.FS, tracking, vite bool, funcs ...template.FuncMap) (*template.Template, map[string][]handlerUse, []*componentScript, map[string]error, error) {
 	handlers := map[string][]handlerUse{}
+	// A page that doesn't load and imports nothing is kept out, with its
+	// error: the folder may hold another package's views. Using it as a
+	// page (Engine.Page) reports it.
+	broken := map[string]error{}
 	comps := registered()
 	set := &templateSet{comps: comps}
 	t := template.New("").Funcs(builtinFuncs).Funcs(skipFuncs).Funcs(set.funcs())
@@ -51,15 +59,17 @@ func loadTemplates(fsys fs.FS, tracking, vite bool, funcs ...template.FuncMap) (
 	type file struct {
 		name, src, tag string
 		script         *componentScript
+		names          map[string]string // internal tag → the file's name for it
 	}
 	var files []file
 	var scripts []*componentScript
 	files2 := map[string]*componentFile{}
-	paths := map[string]string{}
+	r := &importResolver{fsys: fsys, comps: comps, paths: map[string]string{}, files: map[string]string{}, vite: vite}
 	// A template named after a component struct (data.html for Data)
-	// is that component's, wherever it sits; so is any template under
-	// components/. Other top-level templates are pages.
+	// is that component's, wherever it sits. Other templates are pages,
+	// except in a components folder, where they wait for a struct.
 	var pages []string
+	pageAt := map[string]string{} // base name → path
 	islands := map[string]*islandFile{}
 	if err := fs.WalkDir(fsys, ".", func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -82,43 +92,53 @@ func loadTemplates(fsys fs.FS, tracking, vite bool, funcs ...template.FuncMap) (
 		}
 		// Folders only organize: the tag is the file's base name.
 		tag := strings.ReplaceAll(strings.TrimSuffix(path.Base(p), ".html"), "_", "-")
-		ct, ok := comps[tag]
-		inComponents := strings.HasPrefix(p, "components/")
+		_, ok := comps[tag]
+		inComponents := strings.HasPrefix(p, "components/") || strings.Contains(p, "/components/")
 		switch {
 		case !ok && !inComponents:
-			if !strings.Contains(p, "/") {
-				pages = append(pages, p)
+			base := path.Base(p)
+			if prev, dup := pageAt[base]; dup {
+				return fmt.Errorf("%s and %s are both the page %s; rename one", prev, p, strings.TrimSuffix(base, ".html"))
 			}
+			pageAt[base] = p
+			pages = append(pages, p)
 			return nil
 		case !ok:
-			return fmt.Errorf("%s: no component struct for <x-%s>: define a struct embedding live.Component named %s and add var _ = live.Register[%s]() next to it (or build with the live command)",
-				p, tag, pascal(tag), pascal(tag))
+			return nil // imported, it says to define the struct
 		}
-		if prev, dup := paths[tag]; dup {
-			return fmt.Errorf("%s and %s are both <x-%s>; rename one", prev, p, tag)
+		if prev, dup := r.paths[tag]; dup {
+			return fmt.Errorf("%s and %s are both the template of %s; rename one", prev, p, comps[tag].typ.Name())
 		}
-		paths[tag] = p
+		r.paths[tag], r.files[p] = p, tag
+		return nil
+	}); err != nil {
+		return nil, nil, nil, nil, fmt.Errorf("live: %w", err)
+	}
+	tags := make([]string, 0, len(r.paths))
+	for tag := range r.paths {
+		tags = append(tags, tag)
+	}
+	sort.Strings(tags)
+	for _, tag := range tags {
+		p := r.paths[tag]
 		src, err := fs.ReadFile(fsys, p)
 		if err != nil {
-			return err
+			return nil, nil, nil, nil, fmt.Errorf("live: %w", err)
 		}
-		text, script, err := extractScripts(p, tag, string(src), vite)
+		text, script, names, err := extractScripts(p, tag, string(src), r)
 		if err != nil {
-			return err
+			return nil, nil, nil, nil, fmt.Errorf("live: %w", err)
 		}
 		if script != nil && script.setupSrc != "" {
 			// Read for the load-time checks; the module imports it.
 			b, err := fs.ReadFile(fsys, script.setupSrc)
 			if err != nil {
-				return fmt.Errorf("%s: <script setup src>: %s is not in the templates", p, script.setupSrc)
+				return nil, nil, nil, nil, fmt.Errorf("live: %s: <script setup src>: %s is not in the templates", p, script.setupSrc)
 			}
 			script.setup = string(b)
 		}
-		files = append(files, file{p, text, tag, script})
-		files2[tag] = &componentFile{ct: ct}
-		return nil
-	}); err != nil {
-		return nil, nil, nil, fmt.Errorf("live: %w", err)
+		files = append(files, file{p, text, tag, script, names})
+		files2[tag] = &componentFile{ct: comps[tag]}
 	}
 	// Find each component's root element first: call sites check extra
 	// attributes against it.
@@ -130,58 +150,89 @@ func loadTemplates(fsys fs.FS, tracking, vite bool, funcs ...template.FuncMap) (
 		}
 		src, root, err := injectRoot(f.name, f.src, cf.ct.live, setup, setup != "" && f.script.hasSetup)
 		if err != nil {
-			return nil, nil, nil, fmt.Errorf("live: %w", err)
+			return nil, nil, nil, nil, fmt.Errorf("live: %w", err)
 		}
 		if setup != "" && root == "" {
 			which, ln := "<script setup>", f.script.setupLine
 			if !f.script.hasSetup {
 				which, ln = "<script>", f.script.plainLine
 			}
-			return nil, nil, nil, fmt.Errorf("live: %s:%d: a component's %s loads with its root element, and the template has several; wrap them in one element, or mark one with attrs", f.name, ln, which)
+			return nil, nil, nil, nil, fmt.Errorf("live: %s:%d: a component's %s loads with its root element, and the template has several; wrap them in one element, or mark one with attrs", f.name, ln, which)
 		}
 		if f.script != nil {
 			scripts = append(scripts, f.script)
 		}
 		if cf.ct.live && root == "" {
-			return nil, nil, nil, fmt.Errorf("live: %s: %s is a live component, so its template is one element (the one its updates replace); wrap it in one", f.name, cf.ct.typ.Name())
+			return nil, nil, nil, nil, fmt.Errorf("live: %s: %s is a live component, so its template is one element (the one its updates replace); wrap it in one", f.name, cf.ct.typ.Name())
 		}
 		files[i].src, cf.rootTag = src, root
 	}
 
+	structs := map[string]map[string]bool{} // folder → its Go structs, lowercased
 	for _, p := range pages {
 		src, err := fs.ReadFile(fsys, p)
 		if err != nil {
-			return nil, nil, nil, err
+			return nil, nil, nil, nil, err
 		}
-		files = append(files, file{name: p, src: string(src)})
+		// Beside Go files, a page is the template of one of their
+		// structs (counter.html of Counter); another .html there is not
+		// live's, unless it defines templates, as a layout does.
+		dir := path.Dir(p)
+		if structs[dir] == nil {
+			structs[dir] = goStructs(fsys, dir)
+		}
+		if st := structs[dir]; len(st) > 0 && !st[strings.ReplaceAll(pageName(p), "_", "")] && !strings.Contains(string(src), "{{define") {
+			continue
+		}
+		text, _, names, err := extractScripts(p, "", string(src), r)
+		if err != nil {
+			return nil, nil, nil, nil, fmt.Errorf("live: %w", err)
+		}
+		files = append(files, file{name: p, src: text, names: names})
 	}
 	sort.Slice(files, func(i, j int) bool { return files[i].name < files[j].name })
 
 	for _, f := range files {
-		if err := checkPascalTags(f.name, f.src, islands); err != nil {
-			return nil, nil, nil, fmt.Errorf("live: %w", err)
+		// A page that imports components is live's; another's errors
+		// wait until it is used as a page.
+		fail := func(err error) error {
+			if f.tag != "" || len(f.names) > 0 {
+				return err
+			}
+			broken[pageName(f.name)] = err
+			return nil
+		}
+		if err := checkPascalTags(f.name, f.src, islands, r); err != nil {
+			return nil, nil, nil, nil, fmt.Errorf("live: %w", err)
 		}
 		c := &compiler{file: f.name, comps: files2, pages: pages, islands: islands}
 		out, err := c.compile(f.src)
 		if err != nil {
-			return nil, nil, nil, fmt.Errorf("live: %w", err)
-		}
-		handlers[f.name] = c.handlers
-		if f.script != nil {
-			uses := handlers[f.name]
-			if err := f.script.check(files2[f.tag].ct, &uses); err != nil {
-				return nil, nil, nil, fmt.Errorf("live: %w", err)
+			if err := fail(fmt.Errorf("live: %s", spellTags(err.Error(), f.names))); err != nil {
+				return nil, nil, nil, nil, err
 			}
-			handlers[f.name] = uses
+			continue
+		}
+		key := f.name
+		if f.tag == "" {
+			key = path.Base(f.name) // a page's, by its template name
+		}
+		handlers[key] = c.handlers
+		if f.script != nil {
+			uses := handlers[key]
+			if err := f.script.check(files2[f.tag].ct, &uses); err != nil {
+				return nil, nil, nil, nil, fmt.Errorf("live: %w", err)
+			}
+			handlers[key] = uses
 		}
 		for _, b := range c.binds {
 			b.nargs = bindUse
-			handlers[f.name] = append(handlers[f.name], b)
+			handlers[key] = append(handlers[key], b)
 		}
 		if f.tag != "" && files2[f.tag].ct.live {
 			// A live component's events are its own: check them now.
-			if err := checkUses(reflect.PointerTo(files2[f.tag].ct.typ), handlers[f.name]); err != nil {
-				return nil, nil, nil, err
+			if err := checkUses(reflect.PointerTo(files2[f.tag].ct.typ), handlers[key]); err != nil {
+				return nil, nil, nil, nil, err
 			}
 		}
 		var body string
@@ -193,19 +244,55 @@ func loadTemplates(fsys fs.FS, tracking, vite bool, funcs ...template.FuncMap) (
 		case strings.Contains(f.src, "{{define"):
 			body = out
 		default:
-			body = `{{define "` + strings.TrimSuffix(f.name, ".html") + `"}}` + out + `{{end}}`
+			body = `{{define "` + strings.TrimSuffix(path.Base(f.name), ".html") + `"}}` + out + `{{end}}`
 		}
 		body += c.slots.String()
 		if _, err := t.New(f.name).Parse(body); err != nil {
-			return nil, nil, nil, fmt.Errorf("live: %s: %w", f.name, err)
+			if err := fail(fmt.Errorf("live: %s: %s", f.name, spellTags(err.Error(), f.names))); err != nil {
+				return nil, nil, nil, nil, err
+			}
+			continue
+		}
+	}
+	for name, err := range broken {
+		delete(handlers, name+".html")
+		// Rendering it anyway says why it isn't there.
+		stub := `{{define "` + name + `"}}{{lvBroken ` + strconv.Quote(err.Error()) + `}}{{end}}`
+		if _, err := t.New(name + ".broken").Parse(stub); err != nil {
+			return nil, nil, nil, nil, err
 		}
 	}
 	if err := prepare(t, tracking); err != nil {
-		return nil, nil, nil, fmt.Errorf("live: %w", err)
+		return nil, nil, nil, nil, fmt.Errorf("live: %w", err)
 	}
 	set.t = t
-	return t, handlers, scripts, nil
+	return t, handlers, scripts, broken, nil
 }
+
+var goStruct = regexp.MustCompile(`(?m)^type\s+([A-Za-z_]\w*)\s+struct\b|^\s+([A-Za-z_]\w*)\s+struct\s*\{`)
+
+// goStructs is the lowercased names of the structs the Go files in dir
+// declare; empty when it has none (as in an embedded tree of templates).
+func goStructs(fsys fs.FS, dir string) map[string]bool {
+	out := map[string]bool{}
+	entries, _ := fs.ReadDir(fsys, dir)
+	for _, e := range entries {
+		if e.IsDir() || path.Ext(e.Name()) != ".go" || strings.HasSuffix(e.Name(), "_test.go") {
+			continue
+		}
+		b, err := fs.ReadFile(fsys, path.Join(dir, e.Name()))
+		if err != nil {
+			continue
+		}
+		for _, m := range goStruct.FindAllStringSubmatch(string(b), -1) {
+			out[strings.ToLower(m[1]+m[2])] = true
+		}
+	}
+	return out
+}
+
+// pageName is a page's template name: live/counter.html is counter.
+func pageName(p string) string { return strings.TrimSuffix(path.Base(p), ".html") }
 
 // injectRoot rewrites a component template's root element (the element
 // marked attrs, else the first element) so the caller's extra attributes
