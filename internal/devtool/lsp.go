@@ -226,6 +226,7 @@ func (s *lsp) publish(uri, text string) {
 		ds := append(s.diagnose(text), s.diagnoseEvents(uri, text)...)
 		ds = append(ds, s.diagnoseImports(uri, text)...)
 		ds = append(ds, s.diagnoseSetup(uri, text)...)
+		ds = append(ds, s.diagnoseRanges(uri, text)...)
 		for _, d := range append(ds, s.diagnoseFields(uri, text)...) {
 			diags = append(diags, map[string]any{
 				"range": rng{offsetPos(text, d.at), offsetPos(text, d.to)}, "severity": 1,

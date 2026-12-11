@@ -97,8 +97,13 @@ func (d dotCtx) typeOfExpr(expr string, root *typeInfo, ts map[string]*typeInfo)
 	return t
 }
 
-// elem is the element type of a ranged expression: []Item is Item.
+// elem is the element type of a ranged expression: []Item is Item, and
+// stream .Posts of a live.Stream[Post] is Post.
 func (d dotCtx) elem(expr string, root *typeInfo, ts map[string]*typeInfo) *typeInfo {
+	isStream := false
+	if after, ok := strings.CutPrefix(expr, "stream "); ok {
+		expr, isStream = strings.TrimSpace(after), true
+	}
 	m := chainRe.FindStringSubmatch(" " + expr)
 	if m == nil || strings.TrimSpace(expr) != m[2]+m[3] {
 		return nil
@@ -119,6 +124,12 @@ func (d dotCtx) elem(expr string, root *typeInfo, ts map[string]*typeInfo) *type
 		}
 		if i == len(segs)-1 {
 			typ := f.Type
+			if el, ok := streamElem(typ); ok || isStream {
+				if !ok {
+					return nil
+				}
+				return named(el, ts)
+			}
 			switch {
 			case strings.HasPrefix(typ, "[]"):
 				typ = typ[2:]
@@ -137,6 +148,154 @@ func (d dotCtx) elem(expr string, root *typeInfo, ts map[string]*typeInfo) *type
 		}
 	}
 	return nil
+}
+
+var streamType = regexp.MustCompile(`^\*?(?:[A-Za-z_]\w*\.)?Stream\[(.+)\]$`)
+
+// streamElem is T of a live.Stream[T] field type.
+func streamElem(typ string) (string, bool) {
+	m := streamType.FindStringSubmatch(strings.TrimSpace(typ))
+	if m == nil {
+		return "", false
+	}
+	return m[1], true
+}
+
+// fieldOf is the field a plain chain (.A.B, $.A) names, if it can tell.
+func (d dotCtx) fieldOf(expr string, root *typeInfo, ts map[string]*typeInfo) *fieldInfo {
+	m := chainRe.FindStringSubmatch(" " + expr)
+	if m == nil || strings.TrimSpace(expr) != m[2]+m[3] {
+		return nil
+	}
+	t, ok := d.dot, d.known
+	if m[2] == "$" {
+		t, ok = root, root != nil
+	}
+	segs := strings.Split(strings.TrimPrefix(m[3], "."), ".")
+	for i, seg := range segs {
+		if !ok || t == nil {
+			return nil
+		}
+		f, _, _ := member(t, seg, ts)
+		if f == nil {
+			return nil
+		}
+		if i == len(segs)-1 {
+			return f
+		}
+		t = named(f.Type, ts)
+	}
+	return nil
+}
+
+// diagnoseRanges reports {{range stream .X}} over a field that isn't a
+// live.Stream, and {{range .X}} over one that is.
+func (s *lsp) diagnoseRanges(uri, text string) []diag {
+	root := s.ownerOf(uri)
+	if root == nil {
+		return nil
+	}
+	var out []diag
+	for _, a := range actions(text, root, s.types) {
+		body := text[a.at:a.to]
+		trimmed := strings.TrimSpace(strings.Trim(strings.TrimSpace(body), "-"))
+		word, rest, _ := strings.Cut(trimmed, " ")
+		if word != "range" || a.open {
+			continue
+		}
+		rest = strings.TrimSpace(rest)
+		if _, after, ok := strings.Cut(rest, ":="); ok {
+			rest = strings.TrimSpace(after)
+		}
+		isStream := false
+		if after, ok := strings.CutPrefix(rest, "stream "); ok {
+			rest, isStream = strings.TrimSpace(after), true
+		}
+		f := dotCtx{a.dot, a.known}.fieldOf(rest, root, s.types)
+		if f == nil {
+			continue
+		}
+		at := a.at + strings.Index(body, rest)
+		to := at + len(rest)
+		_, isStreamField := streamElem(f.Type)
+		switch {
+		case isStream && !isStreamField:
+			out = append(out, diag{at, to, fmt.Sprintf("stream: %s is %s, not a live.Stream; range over it without stream", rest, f.Type)})
+		case !isStream && isStreamField:
+			out = append(out, diag{at, to, fmt.Sprintf("%s is a %s: range stream %s", rest, f.Type, rest)})
+		}
+	}
+	return out
+}
+
+// templateFuncs are the functions every template can call: Go's and the
+// engine's.
+var templateFuncs = []struct{ name, detail, doc string }{
+	{"stream", "stream .Posts", "The items of a live.Stream to render now: {{range stream .Posts}}…{{end}}. The browser keeps the rest."},
+	{"json", "json .X", "X as JSON, for a script or an attribute."},
+	{"island", "island \"Name\" \"prop\" .Value …", "A client component's mount point. Prefer the <island:name> tag."},
+	{"bind", "bind \"Field\" .Field", "A prop an island can write back into a field tagged live:\"client\"."},
+	{"event", "event \"Handler\"", "A prop an island calls to send the named event."},
+	{"list", "list a b c", "A list of its arguments."},
+	{"len", "len x", "The length of a slice, map, string or channel."},
+	{"index", "index x 1 2", "x[1][2]."},
+	{"slice", "slice x 1 2", "x[1:2]."},
+	{"printf", "printf \"%s\" x", "fmt.Sprintf."},
+	{"print", "print x y", "fmt.Sprint."},
+	{"println", "println x y", "fmt.Sprintln."},
+	{"eq", "eq a b", "a == b (or a == any of the rest)."},
+	{"ne", "ne a b", "a != b."},
+	{"lt", "lt a b", "a < b."},
+	{"le", "le a b", "a <= b."},
+	{"gt", "gt a b", "a > b."},
+	{"ge", "ge a b", "a >= b."},
+	{"and", "and a b", "The first empty argument, or the last."},
+	{"or", "or a b", "The first non-empty argument, or the last."},
+	{"not", "not x", "The boolean negation of x."},
+	{"html", "html x", "x escaped for HTML."},
+	{"js", "js x", "x escaped for JavaScript."},
+	{"urlquery", "urlquery x", "x escaped for a URL query."},
+	{"call", "call .Fn a b", "Calls a function value."},
+}
+
+var templateKeywords = []string{"range", "if", "else", "with", "end", "define", "template", "block", "break", "continue"}
+
+// funcCompletion completes a name at the start of a pipeline word: the
+// keywords, the functions, and after range the fields worth ranging.
+func (s *lsp) funcCompletion(text string, a action, off int, partial string) []map[string]any {
+	r := rng{offsetPos(text, off-len(partial)), offsetPos(text, off)}
+	before := strings.TrimSpace(strings.TrimLeft(text[a.at:off-len(partial)], "-"))
+	items := []map[string]any{}
+	if before == "range" || strings.HasSuffix(before, ":=") && strings.HasPrefix(before, "range") {
+		if a.known && a.dot != nil {
+			fs, _ := members(a.dot, s.types)
+			for _, f := range fs {
+				if _, ok := streamElem(f.Type); ok {
+					items = append(items, map[string]any{
+						"label": "stream ." + f.Name, "kind": 3, "detail": f.Type, "sortText": "0" + f.Name,
+						"documentation": "Renders the items the browser doesn't have yet.",
+						"textEdit":      map[string]any{"range": r, "newText": "stream ." + f.Name},
+					})
+				} else if strings.HasPrefix(f.Type, "[]") || strings.HasPrefix(f.Type, "map[") {
+					items = append(items, map[string]any{
+						"label": "." + f.Name, "kind": 5, "detail": f.Type, "sortText": "1" + f.Name,
+						"textEdit": map[string]any{"range": r, "newText": "." + f.Name},
+					})
+				}
+			}
+		}
+	}
+	if before == "" {
+		for _, k := range templateKeywords {
+			items = append(items, map[string]any{"label": k, "kind": 14, "sortText": "2" + k,
+				"textEdit": map[string]any{"range": r, "newText": k}})
+		}
+	}
+	for _, f := range templateFuncs {
+		items = append(items, map[string]any{"label": f.name, "kind": 3, "detail": f.detail, "documentation": f.doc,
+			"sortText": "3" + f.name, "textEdit": map[string]any{"range": r, "newText": f.name}})
+	}
+	return items
 }
 
 // named is the module struct a type expression names: *Item and Item
@@ -368,7 +527,10 @@ func (s *lsp) fieldCompletion(uri, text string, off int) ([]map[string]any, bool
 			expr = expr[1:]
 		}
 		if !strings.HasPrefix(expr, ".") {
-			return nil, true
+			if strings.HasPrefix(expr, "$") || strings.Contains(expr, ".") {
+				return nil, true
+			}
+			return s.funcCompletion(text, a, off, expr), true
 		}
 		segs := strings.Split(expr[1:], ".")
 		t, known := a.dot, a.known

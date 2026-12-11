@@ -501,12 +501,13 @@ In VS Code, run **Developer: Install Extension from Location…** and pick
 `editors/vscode`. The extension gives you:
 
 - completion for component tags (adding the import) and their props,
-  events, handler names and
-  `{{.Fields}}`;
+  events, handler names, `{{.Fields}}` (inside `{{range}}`, the item's
+  fields, also for `range stream`), template functions and keywords;
 - hover and go-to-definition, from the template to the Go code;
 - in `<script setup>`: the keys of `props` with their types, handler names
   in `push("…")`, and the names in scope;
-- the load-time errors as you type.
+- the load-time errors as you type, plus `range stream` over a field that
+  isn't a `live.Stream`, and `range` over one that is.
 
 Other editors can run `live lsp` as an HTML language server.
 
