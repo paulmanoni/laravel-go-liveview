@@ -106,6 +106,14 @@ func loadTemplates(fsys fs.FS, tracking, vite bool, funcs ...template.FuncMap) (
 		if err != nil {
 			return err
 		}
+		if script != nil && script.setupSrc != "" {
+			// Read for the load-time checks; the module imports it.
+			b, err := fs.ReadFile(fsys, script.setupSrc)
+			if err != nil {
+				return fmt.Errorf("%s: <script setup src>: %s is not in the templates", p, script.setupSrc)
+			}
+			script.setup = string(b)
+		}
 		files = append(files, file{p, text, tag, script})
 		files2[tag] = &componentFile{ct: ct}
 		return nil

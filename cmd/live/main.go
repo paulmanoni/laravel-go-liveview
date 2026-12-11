@@ -5,6 +5,7 @@
 //
 //	live dev               # laravel dev (or build, run and restart on save)
 //	live lsp               # language server for templates (VS Code: editors/vscode)
+//	live types             # TypeScript types for component scripts, in .live/types
 //	live build ./...       # go build, with the overlay
 //	live test ./...        # also run, vet, install
 //	live overlay           # refresh it; prints the overlay file's path

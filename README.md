@@ -267,6 +267,33 @@ Component scripts are then built by Vite: npm packages,
 - Each component's script and each imported island is its own chunk. A
   page downloads them only when it shows that component or island.
 
+### Types
+
+`live types` generates a `.d.ts` file per component in `.live/types`. Each
+file holds `Props` (from the Go struct), `Root` (the root element's type)
+and `Events`. To get full TypeScript IntelliSense, move setup into a file
+next to the template:
+
+```html
+<canvas width="120" height="32"></canvas>
+<script setup src="./sparkline.ts"></script>
+```
+
+```ts
+// sparkline.ts
+import type { Setup } from "../../.live/types/sparkline";
+
+export default (({ el, props, onUpdate }) => {
+  const ctx = el.getContext("2d"); // el is an HTMLCanvasElement
+  onUpdate(() => ctx?.fillText(props.title, 0, 16));
+}) satisfies Setup;
+```
+
+`.ts` needs the Vite plugin. Without Vite, write `sparkline.js` and
+type it with a `/** @type {import("../../.live/types/sparkline").Setup} */`
+comment. The template still checks the file's `props.x` reads when it
+loads.
+
 More options are in [Reference → Component scripts](#component-scripts-1).
 
 ## Streams
@@ -449,6 +476,9 @@ into your project.
 - `live overlay` prints the overlay file, for
   `GOFLAGS=-overlay=$(live overlay)` in scripts and CI.
 - `live clean` removes this project's overlay.
+- `live types` writes TypeScript types for component scripts into
+  `.live/types` (gitignored), and `live dev` keeps them current from then
+  on. See [Component scripts → Types](#types).
 
 ## Editor support (VS Code)
 
@@ -463,6 +493,8 @@ In VS Code, run **Developer: Install Extension from Location…** and pick
 - completion for `<x-…>` tags and their props, events, handler names and
   `{{.Fields}}`;
 - hover and go-to-definition, from the template to the Go code;
+- in `<script setup>`: the keys of `props` with their types, handler names
+  in `push("…")`, and the names in scope;
 - the load-time errors as you type.
 
 Other editors can run `live lsp` as an HTML language server.

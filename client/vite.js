@@ -114,9 +114,14 @@ const jsTypes = new Set(["", "module", "text/javascript", "application/javascrip
 // readComponent reads a template's scripts as the server takes them out:
 // <script setup> and a plain <script>, not src, inline or data blocks.
 export function readComponent(src) {
-  const out = { setup: null, plain: null, lang: "js", islands: [] };
+  const out = { setup: null, setupSrc: null, plain: null, lang: "js", islands: [] };
   for (const m of src.matchAll(scriptTag)) {
     const attrs = m[1];
+    const setupSrc = /(^|\s)setup(\s|=|$)/i.test(attrs) && /\bsrc\s*=\s*["']([^"']+)["']/i.exec(attrs);
+    if (setupSrc) {
+      out.setupSrc = setupSrc[1];
+      continue;
+    }
     const type = (/\btype\s*=\s*["']([^"']*)["']/i.exec(attrs) || [])[1] || "";
     if (/\bsrc\s*=/i.test(attrs) || /(^|\s)inline(\s|=|$)/i.test(attrs) || !jsTypes.has(type.toLowerCase().trim())) continue;
     if (/(^|\s)setup(\s|=|$)/i.test(attrs)) {
@@ -147,6 +152,7 @@ export function componentModule(src) {
     setup = "\n".repeat(m[0].split("\n").length - 1) + setup.slice(m[0].length);
   }
   let code = imports + (c.plain != null ? c.plain + "\n" : "");
+  if (c.setupSrc) return { code: code + `export { default } from ${JSON.stringify(c.setupSrc)};\n`, lang: c.lang };
   code += c.setup != null
     ? "export default ({ el, props, onUpdate, onDestroy, onDisconnect, onReconnect, push }) => {" + setup + "};\n"
     : "export default null;\n";
@@ -172,11 +178,11 @@ export function findComponents(dir) {
       }
       if (path.extname(e.name) !== ".html") continue;
       const c = readComponent(fs.readFileSync(p, "utf8"));
-      if (c.setup == null && c.plain == null && !c.islands.length) continue;
+      if (c.setup == null && c.setupSrc == null && c.plain == null && !c.islands.length) continue;
       out.push({
         file: p,
         tag: path.basename(e.name, ".html").replace(/_/g, "-"),
-        script: c.setup != null || c.plain != null,
+        script: c.setup != null || c.setupSrc != null || c.plain != null,
         lang: c.lang,
         islands: c.islands.map((spec) => path.resolve(path.dirname(p), spec)),
       });
