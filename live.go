@@ -22,7 +22,6 @@ import (
 	"errors"
 	"fmt"
 	"html/template"
-	"io"
 	"io/fs"
 	"net/http"
 	"net/url"
@@ -146,6 +145,9 @@ type Engine struct {
 	tmpl *template.Template
 
 	pending sync.Map // session id -> *pendingSession
+
+	layouts layoutCache // recent layouts, for navigates (navigate.go)
+	sockets sync.Map    // session id -> *pendingSession, while a websocket holds it
 
 	handlers map[string][]handlerUse // file -> the @event handlers it names
 
@@ -351,6 +353,14 @@ func (e *Engine) Page(newPage func() any) http.Handler {
 			http.Error(w, e.errorText(err), statusOf(err))
 			return
 		}
+		if r.Header.Get("X-Live-Navigate") != "" {
+			if held := e.heldSession(r.Header.Get("X-Live-Session"), r); held != nil {
+				if p, ok := held.navigate(r.Context(), page, r); ok {
+					e.serveNavigate(w, r, layout, page, held, p)
+					return
+				}
+			}
+		}
 		s, err := newSession(e, page)
 		if err != nil {
 			http.Error(w, "live: "+err.Error(), http.StatusInternalServerError)
@@ -362,10 +372,13 @@ func (e *Engine) Page(newPage func() any) http.Handler {
 			http.Error(w, e.errorText(err), http.StatusInternalServerError)
 			return
 		}
-		e.pending.Store(s.id, &pendingSession{s: s, owner: e.owner(r), expires: time.Now().Add(e.cfg.SessionTTL)})
-		if err := e.writeDocument(r.Context(), w, layout, page, html); err != nil {
+		doc, err := e.document(r.Context(), layout, page, html)
+		if err != nil {
 			http.Error(w, e.errorText(err), http.StatusInternalServerError)
+			return
 		}
+		e.pending.Store(s.id, &pendingSession{s: s, owner: e.owner(r), expires: time.Now().Add(e.cfg.SessionTTL)})
+		e.serveDocument(w, r, page, doc, html)
 	})
 }
 
@@ -386,25 +399,26 @@ func (e *Engine) layoutFor(page any) (*componentType, error) {
 	return layoutOf(typeLabel(reflect.TypeOf(page))+".Layout()", l.Layout(), func(tag string) bool { return t.Lookup("x-"+tag) != nil })
 }
 
-// writeDocument writes the page's first render inside its layout; ctx is
-// the request's, for the layout's Init and its components.
-func (e *Engine) writeDocument(ctx context.Context, w http.ResponseWriter, ct *componentType, page any, content string) error {
+// document is the page's first render inside its layout; ctx is the
+// request's, for the layout's Init and its components.
+func (e *Engine) document(ctx context.Context, ct *componentType, page any, content string) (string, error) {
 	data := LayoutData{
 		Title:   titleOf(page),
 		Content: template.HTML(content),
 		Script:  e.bundle().scriptTag(e.cfg.Prefix) + template.HTML(`<script defer src="`+template.HTMLEscapeString(e.cfg.Prefix)+`/live.js"></script>`),
 	}
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	if ct == nil {
-		return defaultLayout.Execute(w, data)
+		var b strings.Builder
+		err := defaultLayout.Execute(&b, data)
+		return b.String(), err
 	}
 	t, err := e.templates()
 	if err != nil {
-		return err
+		return "", err
 	}
 	v, err := ct.newInstance(ctx)
 	if err != nil {
-		return err
+		return "", err
 	}
 	sv := v.Elem()
 	sv.Field(ct.slots[""]).SetString(content)
@@ -414,12 +428,9 @@ func (e *Engine) writeDocument(ctx context.Context, w http.ResponseWriter, ct *c
 	r := &renderPass{ctx: ctx, seen: map[string]bool{}, count: map[string]int{}}
 	out, err := e.execute(t, r, "x-"+ct.tag, v.Interface(), "", "")
 	if err != nil {
-		return err
+		return "", err
 	}
-	out = stripMarkers(out)
-	out = withScripts(out, string(data.Script))
-	_, err = io.WriteString(w, out)
-	return err
+	return withScripts(stripMarkers(out), string(data.Script)), nil
 }
 
 // withScripts puts the page's scripts in a layout's <head>: before its
@@ -526,6 +537,7 @@ func (e *Engine) take(id string, r *http.Request) *Session {
 	if !e.pending.CompareAndDelete(id, v) || time.Now().After(p.expires) {
 		return nil
 	}
+	e.sockets.Store(id, p)
 	return p.s
 }
 

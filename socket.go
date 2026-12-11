@@ -117,10 +117,29 @@ func (e *Engine) serveSocket(w http.ResponseWriter, r *http.Request) {
 	}
 	// A dropped socket can join the session again within SessionTTL,
 	// from the same owner.
-	defer e.pending.Store(s.id, &pendingSession{s: s, owner: e.owner(r), expires: time.Now().Add(e.cfg.SessionTTL)})
+	defer func() {
+		e.sockets.Delete(s.id)
+		e.pending.Store(s.id, &pendingSession{s: s, owner: e.owner(r), expires: time.Now().Add(e.cfg.SessionTTL)})
+	}()
 	if err := wsjson.Write(ctx, c, serverMsg{T: "render", Ref: join.Ref, Patch: s.RenderContext(ctx)}); err != nil {
 		return
 	}
+	// Messages outside a reply, such as the Connected of a page navigated
+	// to in this session.
+	go func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-s.outSig:
+				for _, m := range s.drain() {
+					if wsjson.Write(ctx, c, m) != nil {
+						return
+					}
+				}
+			}
+		}
+	}()
 	// What the page loads once its browser is there, such as a slow query.
 	cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	p, ok := s.connected(cctx)
