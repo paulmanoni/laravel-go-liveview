@@ -238,9 +238,60 @@ func (f *Feed) Remove(ctx context.Context, id int) error {
 
 ## Islands
 
-An island is a client component, written in Vue, React or plain
-JavaScript, inside a live page. It renders in the browser, and the server
-sends it props.
+An island is a client component, written in React or Vue, inside a live
+page. It renders in the browser, and the server sends it props. In a
+go.laravel.com app, the component file is the whole setup:
+
+```text
+resources/views/live/
+  rating.go     type Rating struct{ Stars int `live:"client"` }
+  rating.html   <island:stars :max="5" bind:stars="Stars" @submit="Submit" />
+  stars.jsx     export default function Stars({ max, stars, onStarsChange, onSubmit }) { … }
+```
+
+Once, add the plugin and load the app's scripts in the live layout:
+
+```sh
+npm i -D github:paulmanoni/laravel-go-liveview react react-dom   # or vue
+```
+
+```js
+// vite.config.js
+import live from "laravel-go-liveview/vite";
+export default { plugins: [laravel({ input: ["resources/js/app.js"] }), live()] };
+```
+
+```html
+{{vite "resources/js/app.js"}} {{.Script}}   <!-- in the live layout's <head> -->
+```
+
+- `stars.jsx` is `<island:stars>`, and `DatePicker.vue` is
+  `<island:date-picker>`. Each island is its own chunk, fetched only when
+  a page shows it.
+- Props are the framework's own: `bind:stars` gives a React component
+  `stars` and `onStarsChange(value)`, and a Vue component
+  `v-model:stars` (`defineModel("stars")`). `@submit` is `onSubmit` in
+  React and `emit("submit")` in Vue. The field a bind writes needs the
+  `live:"client"` tag.
+- Templates are checked against the file when they load: an unknown
+  island, prop or event, or a `bind:` the component can't write back, is
+  an error with a did-you-mean.
+
+### Loading and fallback
+
+The tag's children render on the server and show until the island
+mounts. `load="visible"` or `load="idle"` delays loading the island;
+`class` and `style` go on its element, so you can reserve its space:
+
+```html
+<island:chart :data=".Sales" load="visible" class="h-64">
+  <p>Loading chart…</p>
+</island:chart>
+```
+
+### Islands without Vite
+
+Register the island yourself, with the adapter from `/_live/`:
 
 ```html
 <island:week :days=".Days" bind:picked="Picked" @book="Book" />
@@ -252,14 +303,6 @@ sends it props.
 </script>
 ```
 
-- `<island:week>` mounts the island registered as `Week`. `:days` is a
-  template expression, and a plain attribute is a string.
-- `bind:picked="Picked"` lets the island write the field back. The field
-  needs the `live:"client"` tag.
-- `@book="Book"` gives the island an `onBook` function, which sends the
-  event with whatever the island passes.
-- Props update in place when the server renders them differently.
-
 React works the same way through `/_live/react.js`. A bound prop arrives
 as a controlled value: `bind:stars` gives the component `stars` and
 `onStarsChange(value)`.
@@ -269,16 +312,6 @@ import { createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { reactIsland } from "/_live/react.js";
 Live.island("Stars", reactIsland({ createElement, createRoot }, Stars));
-```
-
-The tag's children render on the server and show until the island
-mounts. `load="visible"` or `load="idle"` delays loading the island;
-`class` and `style` go on its element, so you can reserve its space:
-
-```html
-<island:chart :data=".Sales" load="visible" class="h-64">
-  <p>Loading chart…</p>
-</island:chart>
 ```
 
 `Live.lazyIsland("Chart", () => import("./chart.js"))` fetches the

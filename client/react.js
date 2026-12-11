@@ -2,7 +2,7 @@
 //
 //   import { createElement } from "react";
 //   import { createRoot } from "react-dom/client";
-//   import { reactIsland } from "laravel-go-liveview/client/react.js";
+//   import { reactIsland } from "laravel-go-liveview/react";
 //   import Stars from "./stars.jsx";
 //   Live.island("Stars", reactIsland({ createElement, createRoot }, Stars));
 //

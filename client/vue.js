@@ -1,7 +1,7 @@
 // vue.js: mount a Vue 3 component as a live island.
 //
 //   import { createApp, h, reactive } from "vue";
-//   import { vueIsland } from "laravel-go-liveview/client/vue.js";
+//   import { vueIsland } from "laravel-go-liveview/vue";
 //   import Week from "./Week.vue";
 //   Live.island("Week", vueIsland({ createApp, h, reactive }, Week));
 //

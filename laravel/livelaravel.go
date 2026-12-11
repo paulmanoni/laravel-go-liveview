@@ -15,6 +15,7 @@ package livelaravel
 import (
 	"context"
 	"fmt"
+	"html/template"
 	"net/http"
 	"os"
 	"reflect"
@@ -30,6 +31,7 @@ import (
 	"go.laravel.com/console"
 	"go.laravel.com/routing"
 	"go.laravel.com/session"
+	"go.laravel.com/vite"
 	"go.laravel.com/web"
 )
 
@@ -60,11 +62,31 @@ func New(cfg ...Config) *Package {
 	if p.cfg.Templates == nil {
 		p.cfg.Templates = os.DirFS("resources/views/live")
 	}
+	p.cfg.Funcs = withVite(p.cfg.Funcs)
 	current.Store(p)
 	return p
 }
 
 var current atomic.Pointer[Package]
+
+// withVite adds the framework's {{vite "resources/js/app.js"}} to the
+// live templates, for a layout that loads the app's scripts (and with
+// them the islands the Vite plugin registers). Funcs of the app's own
+// win.
+func withVite(funcs template.FuncMap) template.FuncMap {
+	if _, ok := funcs["vite"]; ok {
+		return funcs
+	}
+	out := template.FuncMap{}
+	for k, v := range funcs {
+		out[k] = v
+	}
+	assets := vite.New("public")
+	out["vite"] = func(entries ...string) (template.HTML, error) {
+		return assets.Tags(context.Background(), entries...)
+	}
+	return out
+}
 
 // Live routes a live page on the app's web routes, as route.Get would:
 //

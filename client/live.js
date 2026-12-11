@@ -31,6 +31,9 @@
     registry.set(name, { load });
     roots.forEach((r) => mountIslands(r));
   };
+  // Islands registered before this script ran (the Vite plugin's).
+  for (const [name, load] of window.__lvIslands || []) registry.set(name, { load });
+  window.__lvIslands = [];
 
   function start(root) {
     const sid = root.getAttribute("data-lv-session");
