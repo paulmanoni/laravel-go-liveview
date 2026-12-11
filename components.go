@@ -59,7 +59,7 @@ func loadTemplates(fsys fs.FS, tracking, vite bool, fo funcOptions) (*template.T
 	broken := map[string]error{}
 	comps := registered()
 	set := &templateSet{comps: comps, ctxFuncs: fo.context}
-	t := template.New("").Funcs(builtinFuncs).Funcs(skipFuncs).Funcs(set.funcs())
+	t := template.New("").Funcs(builtinFuncs).Funcs(skipFuncs).Funcs(partialFuncs).Funcs(set.funcs())
 	pure, ctxNames := fo.names()
 	t = t.Funcs(fo.pure)
 	if fo.context != nil {
@@ -69,6 +69,7 @@ func loadTemplates(fsys fs.FS, tracking, vite bool, fo funcOptions) (*template.T
 
 	type file struct {
 		name, src, tag string
+		defs           string // a component's {{define}}s, kept out of its own template
 		script         *componentScript
 		names          map[string]string // internal tag → the file's name for it
 	}
@@ -148,7 +149,8 @@ func loadTemplates(fsys fs.FS, tracking, vite bool, fo funcOptions) (*template.T
 			}
 			script.setup = string(b)
 		}
-		files = append(files, file{p, text, tag, script, names})
+		text, defs := splitDefines(text)
+		files = append(files, file{p, text, tag, defs, script, names})
 		files2[tag] = &componentFile{ct: comps[tag]}
 	}
 	// Find each component's root element first: call sites check extra
@@ -227,11 +229,19 @@ func loadTemplates(fsys fs.FS, tracking, vite bool, fo funcOptions) (*template.T
 		}
 		c := &compiler{file: f.name, comps: files2, pages: pages, islands: islands}
 		out, err := c.compile(f.src)
+		out2 := ""
 		if err != nil {
 			if err := fail(fmt.Errorf("live: %s", spellTags(err.Error(), f.names))); err != nil {
 				return nil, nil, nil, nil, err
 			}
 			continue
+		}
+		if f.defs != "" {
+			defs, err := c.compile(f.defs)
+			if err != nil {
+				return nil, nil, nil, nil, fmt.Errorf("live: %s", spellTags(err.Error(), f.names))
+			}
+			out2 = defs
 		}
 		key := f.name
 		if f.tag == "" {
@@ -271,7 +281,7 @@ func loadTemplates(fsys fs.FS, tracking, vite bool, fo funcOptions) (*template.T
 		default:
 			body = `{{define "` + pageName(f.name) + `"}}` + out + `{{end}}`
 		}
-		body += c.slots.String()
+		body += out2 + c.slots.String()
 		name := f.name
 		if f.tag == "" && hasDefine(f.src) && !definesOnly(out) {
 			// As html/template parses a file: the text outside its
@@ -295,6 +305,7 @@ func loadTemplates(fsys fs.FS, tracking, vite bool, fo funcOptions) (*template.T
 		}
 	}
 	passContext(t, ctxNames)
+	passRender(t)
 	if err := prepare(t, tracking, pure); err != nil {
 		return nil, nil, nil, nil, fmt.Errorf("live: %w", err)
 	}
@@ -1237,4 +1248,52 @@ func maskRawText(src string) string {
 		}
 		return string(b)
 	})
+}
+
+// splitDefines takes a component template's top-level {{define}}s out
+// of it: they are templates of their own. Both keep the file's lines.
+func splitDefines(src string) (body, defs string) {
+	if !hasDefine(src) {
+		return src, ""
+	}
+	var b, d strings.Builder
+	keepLines := func(w *strings.Builder, s string) {
+		w.WriteString(strings.Repeat("\n", strings.Count(s, "\n")))
+	}
+	depth, start := 0, -1
+	last := 0
+	for i := 0; i < len(src); i++ {
+		if !strings.HasPrefix(src[i:], "{{") {
+			continue
+		}
+		k := actionClose(src[i:])
+		if k < 0 {
+			break
+		}
+		words := strings.Fields(strings.Trim(src[i+2:i+k], "- "))
+		end := i + k + 2
+		if len(words) > 0 {
+			switch words[0] {
+			case "define":
+				if depth == 0 {
+					start = i
+					b.WriteString(src[last:i])
+					keepLines(&d, src[last:i])
+				}
+				depth++
+			case "if", "range", "with", "block":
+				depth++
+			case "end":
+				depth--
+				if depth == 0 && start >= 0 {
+					d.WriteString(src[start:end])
+					keepLines(&b, src[start:end])
+					start, last = -1, end
+				}
+			}
+		}
+		i = end - 1
+	}
+	b.WriteString(src[last:])
+	return b.String(), d.String()
 }

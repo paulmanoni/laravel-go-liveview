@@ -50,7 +50,7 @@ func TestContextAndPureFuncs(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := stripMarkers(out)
-	for _, want := range []string{"<p>hi ann|edit|<input name=_token value=ann-t>|X</p>", "<li>BO</li>", "<nav>ann</nav>", "<i></i>"} {
+	for _, want := range []string{"<p>hi ann|edit|<input name=_token value=ann-t>|X</p>", "<li>BO</li>", "<nav>ann</nav>", "<i>ann</i>"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("missing %s in %s", want, got)
 		}

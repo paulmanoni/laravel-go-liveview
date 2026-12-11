@@ -555,10 +555,11 @@ It doesn't run again when a dropped connection rejoins.
   ints and iterator funcs, `{{- trim -}}`, comments, and literal braces
   for Vue (`` {{`{{ x }}`}} ``). A `<Tag>` inside an action, a
   `<script>`, a `<style>` or a `<textarea>` is not a component.
-- A partial may hold components and `@events` when it is called with the
-  page's or component's own dot (`{{template "nav" .}}`). Called with
-  another dot, as `{{template "row" .}}` inside a `{{range}}`, events
-  work but a component in it is an error: make the partial a component.
+- A partial called with any dot (`{{template "row" .}}` inside a
+  `{{range}}`) may hold components, slots, `@events` and the context
+  functions; its `.` and `$` are the call's data, as in Go. A component's
+  template may hold `{{define}}`s and `{{block}}`s too, and a prop takes
+  any pipeline (`:items="slice .Rows 0 3"`).
 - A live component's template is one element. DOM events on its tag
   (`@click`) are refused, because they belong inside its template. Events
   in slot content still go to the caller.
