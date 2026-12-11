@@ -47,10 +47,24 @@ func (r *renderPass) done() {
 }
 
 func frameOf(root any) (*frame, error) {
-	if v, ok := renders.Load(root); ok {
-		return v.(*frame), nil
+	if hashable(root) {
+		if v, ok := renders.Load(root); ok {
+			return v.(*frame), nil
+		}
 	}
-	return nil, fmt.Errorf("live: a component rendered outside a live page")
+	return nil, fmt.Errorf("live: a component rendered outside a live page or component (inside {{template}} called with another dot than the page's or component's, make the partial a component)")
+}
+
+// hashable reports whether v can key a map: $ in a {{template}} called
+// with a struct holding a slice can't.
+func hashable(v any) (ok bool) {
+	defer func() {
+		if recover() != nil {
+			ok = false
+		}
+	}()
+	_ = map[any]bool{v: true}
+	return true
 }
 
 // execute runs template name with root as its data, as a render.

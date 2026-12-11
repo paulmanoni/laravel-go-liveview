@@ -532,10 +532,23 @@ It doesn't run again when a dropped connection rejoins.
   Vite plugin, an `@/` path that is no template is left to Vite's alias. Slot
   content uses the imports of the file it's written in. An `<x-card>` tag
   is an error that names the import to add.
-- A page file without `{{define}}` is the template of the page it's named
-  after, so `counter.html` belongs to `Counter` and `order_edit.html` to
-  `OrderEdit`. Other top-level templates
-  are pages too.
+- A page file is the template of the page it's named after, so
+  `counter.html` belongs to `Counter` and `order_edit.html` to
+  `OrderEdit`. As in html/template, its `{{define}}`s are templates of
+  their own, and the text outside them is the page: a page may render a
+  layout with `{{template "layout" .}}` and define its blocks. A file of
+  `{{define}}`s alone (layouts, partials) is no page. Other top-level
+  templates are pages too.
+- Everything html/template parses works, and stays right as events
+  change the data: `{{template}}`, `{{block}}`, variables and `=`,
+  `{{break}}`/`{{continue}}`, `{{else if}}`/`{{else with}}`, ranging over
+  ints and iterator funcs, `{{- trim -}}`, comments, and literal braces
+  for Vue (`` {{`{{ x }}`}} ``). A `<Tag>` inside an action, a
+  `<script>`, a `<style>` or a `<textarea>` is not a component.
+- A partial may hold components and `@events` when it is called with the
+  page's or component's own dot (`{{template "nav" .}}`). Called with
+  another dot, as `{{template "row" .}}` inside a `{{range}}`, events
+  work but a component in it is an error: make the partial a component.
 - A live component's template is one element. DOM events on its tag
   (`@click`) are refused, because they belong inside its template. Events
   in slot content still go to the caller.
