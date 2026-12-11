@@ -101,6 +101,8 @@ type Engine struct {
 	pending sync.Map // session id -> *pendingSession
 
 	handlers map[string][]handlerUse // file -> the @event handlers it names
+
+	statics staticTable // every frame's statics, once per process
 }
 
 type pendingSession struct {

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math/rand"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -164,4 +165,33 @@ func TestTreeNestedStatics(t *testing.T) {
 	b := newBrowser()
 	b.apply(t, s.Render().Trees)
 	b.same(t, s)
+}
+
+// firstKey reads keys as this pattern does.
+var keyRe = regexp.MustCompile(`^\s*<[a-zA-Z][^>]*?\s(?:id|key|data-lv-key)="([^"]*)"`)
+
+func TestFirstKey(t *testing.T) {
+	cases := []string{
+		`<tr id="r1"><td>`, `  <li key="a">`, `<div class="x" data-lv-key="k9">`, `<p>no</p>`,
+		`<tr data-id="x">`, `<1 id="x">`, `x<tr id="r">`, `<tr\nid="nl">`, `<tr id="open`, `<tr class="a>b" id="c">`,
+		`<a href="/" id="">`, `<tr  id="two" key="k">`, `<tr>id="after"`,
+	}
+	rng := rand.New(rand.NewSource(3))
+	parts := []string{"<", ">", " ", "\t", "tr", "id=\"", "key=\"", "data-lv-key=\"", "\"", "x", "=", "a"}
+	for i := 0; i < 20000; i++ {
+		var b strings.Builder
+		for j := rng.Intn(10); j >= 0; j-- {
+			b.WriteString(parts[rng.Intn(len(parts))])
+		}
+		cases = append(cases, b.String())
+	}
+	for _, c := range cases {
+		want, wok := "", false
+		if m := keyRe.FindStringSubmatch(c); m != nil {
+			want, wok = m[1], true
+		}
+		if got, ok := firstKey(c); got != want || ok != wok {
+			t.Fatalf("%q: got %q %v, want %q %v", c, got, ok, want, wok)
+		}
+	}
 }
