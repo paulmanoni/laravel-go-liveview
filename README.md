@@ -42,6 +42,7 @@ http.ListenAndServe(":8080", mux)
 - [Events](#events)
 - [Components](#components)
 - [Live components](#live-components)
+- [Component scripts](#component-scripts)
 - [Streams](#streams)
 - [Islands (Vue, React)](#islands)
 - [In a go.laravel.com app](#in-a-golaravelcom-app)
@@ -208,6 +209,41 @@ func (c *CartItem) Inc(ctx context.Context) error   { c.Qty++; return nil }
   place disappears is dropped.
 - `live.Emit(ctx, "removed", c.Item.ID)` tells the parent:
   `<x-cart-item @removed="Remove">` calls the parent's `Remove(ctx, id int)`.
+
+## Component scripts
+
+A component's browser code goes below its markup. `<script setup>` runs
+for each instance when it appears; a plain `<script>` runs once per page.
+
+```html
+<!-- sparkline.html, beside the Sparkline struct -->
+<canvas width="120" height="32"></canvas>
+
+<script setup>
+  import { drawSparkline } from "./lib/sparkline.js";
+
+  const chart = drawSparkline(el, props.points);
+  onUpdate(() => chart.redraw(props.points));
+  onDestroy(() => chart.dispose());
+</script>
+```
+
+```html
+{{range .Products}}<x-sparkline key="{{.ID}}" :points=".Sales" />{{end}}
+```
+
+- Setup runs on the first load, and again for each instance an event adds.
+  `onUpdate` runs after a patch changes the instance, `onDestroy` when a
+  patch removes it.
+- `props` is the component's props as JSON, kept current: `Points` is
+  `props.points`, or the field's `json` name.
+- `push("Select", { id })` sends an event, like `@click`.
+- The page downloads a component's script the first time it shows that
+  component, and never inlines it, so a strict CSP needs no nonces.
+- Mistakes fail when templates load: `{{.Points}}` inside a script,
+  `props.piont`, `push("Selct")`, or Vue's `onMounted`.
+
+More options are in [Reference → Component scripts](#component-scripts-1).
 
 ## Streams
 
@@ -458,6 +494,21 @@ Other editors can run `live lsp` as an HTML language server.
   (`@click`) are refused, because they belong inside its template. Events
   in slot content still go to the caller.
 - An event that a parent doesn't handle with `@name` is ignored.
+
+### Component scripts
+
+- In scope in `<script setup>`: `el` (the root element), `props`,
+  `onUpdate(fn)`, `onDestroy(fn)`, `onDisconnect(fn)`, `onReconnect(fn)`
+  and `push(event, args)`. Variables belong to the instance.
+- Setup needs one root element, the one attributes fall through to.
+- Imports at the top of setup are hoisted into the module. Relative
+  imports of `.js` files resolve beside the template and are served under
+  `/_live/f/`; a package name needs an import map in the layout.
+- A patch leaves the attributes a script set on its root element. Mark
+  the root `lv-ignore` when the script owns its children too.
+- A script with `src`, a non-JavaScript `type`, or `inline` stays in the
+  HTML. Scripts in page templates and the layout are not moved.
+- A component has at most one `<script setup>` and one plain `<script>`.
 
 ### Performance
 

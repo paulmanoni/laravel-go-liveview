@@ -5,6 +5,7 @@ import (
 	_ "embed"
 	"encoding/json"
 	"html/template"
+	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -53,8 +54,42 @@ func (e *Engine) Runtime() http.Handler {
 			_, _ = w.Write(src)
 		})
 	}
+	mux.HandleFunc("GET "+e.cfg.Prefix+"/components.js", func(w http.ResponseWriter, r *http.Request) {
+		b := e.bundle()
+		serveJS(w, r, b.index, b.hash)
+	})
+	mux.HandleFunc("GET "+e.cfg.Prefix+"/c/{file}", func(w http.ResponseWriter, r *http.Request) {
+		b := e.bundle()
+		tag := strings.TrimSuffix(r.PathValue("file"), ".js")
+		src, ok := b.modules[tag]
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		serveJS(w, r, src, b.hashes[tag])
+	})
+	mux.HandleFunc("GET "+e.cfg.Prefix+"/f/{path...}", func(w http.ResponseWriter, r *http.Request) {
+		src, ok := e.bundle().files[r.PathValue("path")]
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		serveJS(w, r, src, "")
+	})
 	mux.HandleFunc("GET "+e.cfg.Prefix+"/ws", e.serveSocket)
 	return mux
+}
+
+// serveJS serves a script; a request naming its current hash (?v=) may
+// cache it for good.
+func serveJS(w http.ResponseWriter, r *http.Request, src, hash string) {
+	w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+	if hash != "" && r.URL.Query().Get("v") == hash {
+		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+	} else {
+		w.Header().Set("Cache-Control", "no-cache")
+	}
+	_, _ = io.WriteString(w, src)
 }
 
 func (e *Engine) serveSocket(w http.ResponseWriter, r *http.Request) {

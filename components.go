@@ -39,7 +39,7 @@ type componentFile struct {
 // loadTemplates reads pages (other *.html at the root) and the templates of
 // registered components (<name>.html anywhere, components/**/*.html), compiles component tags
 // and @event attributes, and parses the result.
-func loadTemplates(fsys fs.FS, tracking bool, funcs ...template.FuncMap) (*template.Template, map[string][]handlerUse, error) {
+func loadTemplates(fsys fs.FS, tracking bool, funcs ...template.FuncMap) (*template.Template, map[string][]handlerUse, []*componentScript, error) {
 	handlers := map[string][]handlerUse{}
 	comps := registered()
 	set := &templateSet{comps: comps}
@@ -48,8 +48,12 @@ func loadTemplates(fsys fs.FS, tracking bool, funcs ...template.FuncMap) (*templ
 		t = t.Funcs(f)
 	}
 
-	type file struct{ name, src, tag string }
+	type file struct {
+		name, src, tag string
+		script         *componentScript
+	}
 	var files []file
+	var scripts []*componentScript
 	files2 := map[string]*componentFile{}
 	paths := map[string]string{}
 	// A template named after a component struct (data.html for Data)
@@ -98,22 +102,36 @@ func loadTemplates(fsys fs.FS, tracking bool, funcs ...template.FuncMap) (*templ
 		if err != nil {
 			return err
 		}
-		files = append(files, file{p, string(src), tag})
+		text, script, err := extractScripts(p, tag, string(src))
+		if err != nil {
+			return err
+		}
+		files = append(files, file{p, text, tag, script})
 		files2[tag] = &componentFile{ct: ct}
 		return nil
 	}); err != nil {
-		return nil, nil, fmt.Errorf("live: %w", err)
+		return nil, nil, nil, fmt.Errorf("live: %w", err)
 	}
 	// Find each component's root element first: call sites check extra
 	// attributes against it.
 	for i, f := range files {
 		cf := files2[f.tag]
-		src, root, err := injectRoot(f.name, f.src, cf.ct.live)
+		setup := ""
+		if f.script != nil && f.script.hasSetup {
+			setup = f.tag
+		}
+		src, root, err := injectRoot(f.name, f.src, cf.ct.live, setup)
 		if err != nil {
-			return nil, nil, fmt.Errorf("live: %w", err)
+			return nil, nil, nil, fmt.Errorf("live: %w", err)
+		}
+		if setup != "" && root == "" {
+			return nil, nil, nil, fmt.Errorf("live: %s:%d: <script setup> runs on the component's root element, and the template has several; wrap them in one element, or mark one with attrs", f.name, f.script.setupLine)
+		}
+		if f.script != nil {
+			scripts = append(scripts, f.script)
 		}
 		if cf.ct.live && root == "" {
-			return nil, nil, fmt.Errorf("live: %s: %s is a live component, so its template is one element (the one its updates replace); wrap it in one", f.name, cf.ct.typ.Name())
+			return nil, nil, nil, fmt.Errorf("live: %s: %s is a live component, so its template is one element (the one its updates replace); wrap it in one", f.name, cf.ct.typ.Name())
 		}
 		files[i].src, cf.rootTag = src, root
 	}
@@ -121,7 +139,7 @@ func loadTemplates(fsys fs.FS, tracking bool, funcs ...template.FuncMap) (*templ
 	for _, p := range pages {
 		src, err := fs.ReadFile(fsys, p)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		files = append(files, file{name: p, src: string(src)})
 	}
@@ -131,9 +149,16 @@ func loadTemplates(fsys fs.FS, tracking bool, funcs ...template.FuncMap) (*templ
 		c := &compiler{file: f.name, comps: files2, pages: pages, islands: islands}
 		out, err := c.compile(f.src)
 		if err != nil {
-			return nil, nil, fmt.Errorf("live: %w", err)
+			return nil, nil, nil, fmt.Errorf("live: %w", err)
 		}
 		handlers[f.name] = c.handlers
+		if f.script != nil {
+			uses := handlers[f.name]
+			if err := f.script.check(files2[f.tag].ct, &uses); err != nil {
+				return nil, nil, nil, fmt.Errorf("live: %w", err)
+			}
+			handlers[f.name] = uses
+		}
 		for _, b := range c.binds {
 			b.nargs = bindUse
 			handlers[f.name] = append(handlers[f.name], b)
@@ -141,7 +166,7 @@ func loadTemplates(fsys fs.FS, tracking bool, funcs ...template.FuncMap) (*templ
 		if f.tag != "" && files2[f.tag].ct.live {
 			// A live component's events are its own: check them now.
 			if err := checkUses(reflect.PointerTo(files2[f.tag].ct.typ), handlers[f.name]); err != nil {
-				return nil, nil, err
+				return nil, nil, nil, err
 			}
 		}
 		var body string
@@ -157,14 +182,14 @@ func loadTemplates(fsys fs.FS, tracking bool, funcs ...template.FuncMap) (*templ
 		}
 		body += c.slots.String()
 		if _, err := t.New(f.name).Parse(body); err != nil {
-			return nil, nil, fmt.Errorf("live: %s: %w", f.name, err)
+			return nil, nil, nil, fmt.Errorf("live: %s: %w", f.name, err)
 		}
 	}
 	if err := prepare(t, tracking); err != nil {
-		return nil, nil, fmt.Errorf("live: %w", err)
+		return nil, nil, nil, fmt.Errorf("live: %w", err)
 	}
 	set.t = t
-	return t, handlers, nil
+	return t, handlers, scripts, nil
 }
 
 // injectRoot rewrites a component template's root element (the element
@@ -172,7 +197,7 @@ func loadTemplates(fsys fs.FS, tracking bool, funcs ...template.FuncMap) (*templ
 // merge into it, and returns the element's tag name. With several root
 // elements and no attrs marker, it returns "": the component takes no
 // extra attributes.
-func injectRoot(file, src string, sole bool) (string, string, error) {
+func injectRoot(file, src string, sole bool, setup string) (string, string, error) {
 	at, tag := -1, (*tagToken)(nil)
 	// An element marked attrs wins, unless the root must be the sole one.
 	for i := 0; i < len(src) && !sole; i++ {
@@ -241,6 +266,9 @@ func injectRoot(file, src string, sole bool) (string, string, error) {
 		return "", "", fmt.Errorf("%s:%d: the root element is <%s>; wrap it in an element, or mark one with attrs", file, line(src, at), tag.name)
 	}
 	var args []string
+	if setup != "" {
+		args = append(args, `"data-lv-setup"`, strconv.Quote(setup), `"data-lv-props"`, "(lvProps $)")
+	}
 	var verbatim []string
 	for _, a := range tag.attrs {
 		switch {
