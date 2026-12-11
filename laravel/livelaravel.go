@@ -157,7 +157,7 @@ func Page(page any) web.Handler {
 	if err != nil {
 		panic(fmt.Sprintf("livelaravel: Page(%T): %v", page, err))
 	}
-	return p.handler(engine.Page(live.Proto(page)))
+	return p.pageHandler(engine.Page(live.Proto(page)))
 }
 
 type requestKey struct{}
@@ -219,6 +219,24 @@ func (p *Package) handler(h http.Handler) web.Handler {
 	}
 }
 
+// pageHandler serves a live page. An Inertia visit to it (a <Link>, or
+// a redirect after an Inertia form, such as a sign-in) gets a 409 with
+// X-Inertia-Location, so the browser loads the page in full instead of
+// Inertia showing its HTML in a dialog.
+func (p *Package) pageHandler(h http.Handler) web.Handler {
+	serve := p.handler(h)
+	return func(r *web.Request) *web.Response {
+		if r.Header.Get("X-Inertia") != "" {
+			return web.NoContent().Then(func(_ *web.Request, res *web.Response) error {
+				res.Status = http.StatusConflict
+				res.Header.Set("X-Inertia-Location", r.URL.RequestURI())
+				return nil
+			})
+		}
+		return serve(r)
+	}
+}
+
 // owner is the default Config.Owner: the browser session, and the user
 // when one is signed in, so a sign-in or sign-out strands no page.
 func owner(r *http.Request) string {
@@ -261,7 +279,7 @@ func (r *Routes) Get(path string, page any) *routing.Route {
 	if err != nil {
 		panic(fmt.Sprintf("livelaravel: GET %s: %v", path, err))
 	}
-	return r.router.Get(path, r.pkg.handler(engine.Page(live.Proto(page)))).Name(routeName(page))
+	return r.router.Get(path, r.pkg.pageHandler(engine.Page(live.Proto(page)))).Name(routeName(page))
 }
 
 func routeName(page any) string {

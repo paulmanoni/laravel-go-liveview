@@ -133,3 +133,18 @@ func TestPageAndSocket(t *testing.T) {
 		t.Fatalf("event reply: %v", reply)
 	}
 }
+
+// An Inertia visit to a live page becomes a full page load.
+func TestInertiaVisit(t *testing.T) {
+	srv := app(t)
+	req, _ := http.NewRequest("GET", srv.URL+"/orders/42?x=1", nil)
+	req.Header.Set("X-Inertia", "true")
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if res.StatusCode != http.StatusConflict || res.Header.Get("X-Inertia-Location") != "/orders/42?x=1" {
+		t.Fatalf("%d %q", res.StatusCode, res.Header.Get("X-Inertia-Location"))
+	}
+}
