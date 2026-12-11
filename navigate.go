@@ -305,8 +305,11 @@ func (e *Engine) serveNavigate(w http.ResponseWriter, r *http.Request, layout *c
 	writeNav(w, reply)
 	if reflect.ValueOf(page).MethodByName("Connected").IsValid() {
 		// As on a join: what the page loads once it shows comes after.
+		// The request's context: what its middleware put there, such as
+		// the signed-in user, is the page's.
+		ctx := context.WithoutCancel(r.Context())
 		go func() {
-			cctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 			defer cancel()
 			if p, ok := s.connected(cctx); ok {
 				s.enqueue(serverMsg{T: "ok", Patch: p})

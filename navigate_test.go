@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 	"testing/fstest"
+	"time"
 )
 
 // writeDocument writes the document a page renders in, for tests.
@@ -210,5 +211,66 @@ func TestNavigateInSession(t *testing.T) {
 	e.cfg.Owner = func(*http.Request) string { return "someone else" }
 	if r := get(b, sid); r.Patch != nil || r.Root == "" {
 		t.Fatalf("another owner: %+v", r)
+	}
+}
+
+type navUserKey struct{}
+
+type navConnected struct {
+	Count int
+	User  string
+}
+
+func (p *navConnected) Template() string { return "counter" }
+func (p *navConnected) Connected(ctx context.Context) error {
+	p.User = ctx.Value(navUserKey{}).(string) // panics without the route's middleware
+	return nil
+}
+
+// Connected after a navigate in a session sees what the route's
+// middleware put in the request's context, and a panic in it is an
+// error, not the process's end.
+func TestNavigateConnectedContext(t *testing.T) {
+	e := engine(t)
+	page := e.Page(func() any { return &navConnected{} })
+	withUser := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		page.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), navUserKey{}, "ada")))
+	})
+	get := func(h http.Handler, sid string) navReply {
+		req := httptest.NewRequest("GET", "/", nil)
+		req.Header.Set("X-Live-Navigate", "1")
+		req.Header.Set("X-Live-Session", sid)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		var r navReply
+		if err := json.Unmarshal(rec.Body.Bytes(), &r); err != nil {
+			t.Fatalf("navigate reply: %v %s", err, rec.Body)
+		}
+		return r
+	}
+	first := get(withUser, "")
+	sid := regexp.MustCompile(`data-lv-session="([^"]+)"`).FindStringSubmatch(first.Root)[1]
+	s := e.borrow(sid, httptest.NewRequest("GET", "/", nil))
+	s.handle(context.Background(), clientMsg{T: "join"})
+	wait := func() []serverMsg {
+		select {
+		case <-s.outSig:
+		case <-time.After(5 * time.Second):
+			t.Fatal("Connected sent nothing")
+		}
+		return s.drain()
+	}
+	wait() // the join's Connected
+	if r := get(withUser, sid); r.Patch == nil {
+		t.Fatalf("navigate in session: %+v", r)
+	}
+	if msgs := wait(); len(msgs) != 1 || msgs[0].Error != "" || s.Page().(*navConnected).User != "ada" {
+		t.Fatalf("Connected after navigate: %+v", msgs)
+	}
+	if r := get(page, sid); r.Patch == nil { // no middleware: Connected panics
+		t.Fatalf("navigate in session: %+v", r)
+	}
+	if msgs := wait(); len(msgs) != 1 || !strings.Contains(msgs[0].Error, "panicked") && msgs[0].Error == "" {
+		t.Fatalf("a panicking Connected: %+v", msgs)
 	}
 }

@@ -254,7 +254,7 @@ func (s *Session) connected(ctx context.Context) (Patch, bool) {
 	}
 	s.js, s.emits = nil, nil
 	ctx = context.WithValue(ctx, sessionKey{}, s)
-	if err := callHook(pv, "Connected", ctx, nil); err != nil {
+	if err := connectedHook(pv, ctx); err != nil {
 		return Patch{Error: s.e.errorText(err), JS: s.js}, true
 	}
 	trees, err := s.update(ctx, "", nil)
@@ -262,6 +262,18 @@ func (s *Session) connected(ctx context.Context) (Patch, bool) {
 		return Patch{Error: s.e.errorText(err), JS: s.js}, true
 	}
 	return s.stamp(Patch{Trees: trees, JS: s.js}), true
+}
+
+// connectedHook runs Connected, which runs outside a request's handler,
+// so a panic is its error instead of the process's end.
+func connectedHook(pv reflect.Value, ctx context.Context) (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("live: Connected panicked: %v", r)
+			log.Print(err)
+		}
+	}()
+	return callHook(pv, "Connected", ctx, nil)
 }
 
 // update renders the live component at path (the page for a nil entry)
