@@ -37,7 +37,7 @@ func (p *Planner) Clear(ctx context.Context) error {
 // Layout is the document every page renders in: layout.html, with the
 // page as its Children.
 type Layout struct {
-	live.Component
+	live.Layout
 	Title    string
 	Children live.Node
 }

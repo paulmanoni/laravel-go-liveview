@@ -518,7 +518,7 @@ Other editors can run `live lsp` as an HTML language server.
 |---|---|---|
 | `Templates` | required | an `fs.FS`; every `*.html` file is parsed |
 | `Funcs` | none | extra template functions |
-| `Layout` | the component `Layout`, else a minimal document | the component that wraps a page on its first render (see below) |
+| `Layout` | the one component embedding `live.Layout`, else a minimal document | the component that wraps a page on its first render (see below) |
 | `Prefix` | `/_live` | where `Runtime()` is mounted |
 | `SessionTTL` | 1 minute | how long a session waits for its browser to join, or to rejoin |
 | `ErrorText` | `PublicError` text, else a generic message | the text a visitor sees for a failed event |
@@ -574,12 +574,13 @@ Other editors can run `live lsp` as an HTML language server.
 
 ### Layouts
 
-A layout is a component whose template is a whole document. The page is
-its `Children`, and its `Title`, if it has one, is the page's `Title()`.
+A layout is a component that embeds `live.Layout`. Its template is a
+whole document. The page is its `Children`, and its `Title`, if it has
+one, is the page's `Title()`.
 
 ```go
 type Layout struct {
-	live.Component
+	live.Layout
 	Title    string `default:"My app"`
 	Children live.Node
 }
@@ -596,12 +597,35 @@ type Layout struct {
 <script setup>import Nav from "@/components/nav"</script>
 ```
 
-- A struct named `Layout` is used without config; `Config.Layout` names
-  another, like `"AppLayout"`.
+- The one layout is used without config. With several, `Config.Layout`
+  names the one pages use, like `"AppLayout"`.
 - live's scripts go in `<head>` before the layout's own, after an import
   map. A layout's `<script>` tags stay where they are; its `<script
   setup>` holds imports only.
 - The layout renders once, on the first load; events re-render the page.
+
+A component can embed another instead of `live.Component`: it renders its
+own template, then the embedded component's around it, as its
+`Children`. A kit's layout extends that way:
+
+```go
+type Layout struct {
+	kit.Layout                       // kit.Layout embeds live.Layout
+	Title      string `default:"My app"`
+	Children   live.Node
+}
+```
+
+```html
+<!-- layout.html: rendered as <kit.Layout><Card>…</Card></kit.Layout> -->
+<Card :title=".Title">{{.Children}}</Card>
+```
+
+- Fields of the same name and type as the embedded component's props
+  (`Title`) pass down to it. Its defaults apply too.
+- The embedded component's root element takes the caller's attributes.
+- A layout another layout embeds is never picked on its own. The embedded
+  component also still works as a tag: `<Shell title="…">…</Shell>`.
 
 ### Component scripts
 

@@ -68,6 +68,8 @@ type Row struct{ lv.LiveComponent }
 
 func local() { type Hidden struct{ lv.Component } }
 `,
+		"inner/shell.go": "package inner\n\nimport lv \"github.com/paulmanoni/laravel-go-liveview\"\n\ntype Shell struct {\n\tlv.Layout\n\tChildren lv.Node\n}\n",
+		"site/site.go":   "package site\n\nimport (\n\tlive \"github.com/paulmanoni/laravel-go-liveview\"\n\t\"example.com/app/inner\"\n)\n\ntype Site struct {\n\tinner.Shell\n\tChildren live.Node\n}\n\ntype Plain struct{ inner.Other }\n",
 		"other/go.mod":   "module example.com/other\n",
 		"other/other.go": "package other\n\nimport live \"github.com/paulmanoni/laravel-go-liveview\"\n\ntype Skip struct{ live.Component }\n",
 	})
@@ -80,7 +82,7 @@ func local() { type Hidden struct{ lv.Component } }
 		rel, _ := filepath.Rel(root, u.dir)
 		got = append(got, rel+":"+u.pkg+":"+strings.Join(u.types, ","))
 	}
-	if want := ".:main:Button inner:inner:Row"; strings.Join(got, " ") != want {
+	if want := ".:main:Button inner:inner:Row,Shell site:site:Site"; strings.Join(got, " ") != want {
 		t.Fatalf("scan: got %q, want %q", strings.Join(got, " "), want)
 	}
 
@@ -109,7 +111,7 @@ func local() { type Hidden struct{ lv.Component } }
 	}
 
 	// A removed component leaves the overlay; the old file goes.
-	os.Remove(filepath.Join(root, "inner", "inner.go"))
+	os.Remove(filepath.Join(root, "site", "site.go"))
 	before, _ := os.ReadDir(o.dir)
 	if changed, _ := o.refresh(); !changed {
 		t.Fatal("removal not noticed")

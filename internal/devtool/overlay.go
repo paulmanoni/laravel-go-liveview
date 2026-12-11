@@ -178,6 +178,26 @@ func scan(root string) ([]unit, error) {
 	if err != nil {
 		return nil, err
 	}
+	// A struct embedding a component is one too (matched by name).
+	known := map[string]bool{}
+	for _, k := range keys {
+		for _, t := range byKey[k].types {
+			if !strings.HasPrefix(t, "?") && !strings.HasPrefix(t, "-") {
+				known[t] = true
+			}
+		}
+	}
+	for changed := true; changed; {
+		changed = false
+		for _, k := range keys {
+			u := byKey[k]
+			for i, t := range u.types {
+				if name, base, ok := strings.Cut(strings.TrimPrefix(t, "?"), "="); ok && strings.HasPrefix(t, "?") && known[base] {
+					u.types[i], known[name], changed = name, true, true
+				}
+			}
+		}
+	}
 	// Registrations anywhere in a directory's package cover its types.
 	regs := map[string]map[string]bool{}
 	for _, k := range keys {
@@ -199,7 +219,7 @@ func scan(root string) ([]unit, error) {
 		id := u.dir + "\x00" + strings.TrimSuffix(u.pkg, "_test")
 		var types []string
 		for _, t := range u.types {
-			if !strings.HasPrefix(t, "-") && !regs[id][t] {
+			if !strings.HasPrefix(t, "-") && !strings.HasPrefix(t, "?") && !regs[id][t] {
 				types = append(types, t)
 			}
 		}
@@ -214,7 +234,7 @@ func scan(root string) ([]unit, error) {
 }
 
 // components parses one file: the non-generic struct types that embed
-// live.Component or live.LiveComponent, and the types it registers.
+// live.Component, live.LiveComponent or live.Layout, and the types it registers.
 func components(path string) (types, registered []string, pkg string, err error) {
 	src, err := os.ReadFile(path)
 	if err != nil {
@@ -256,10 +276,15 @@ func components(path string) (types, registered []string, pkg string, err error)
 				if len(fld.Names) != 0 {
 					continue
 				}
-				if sel, ok := fld.Type.(*ast.SelectorExpr); ok {
-					if x, ok := sel.X.(*ast.Ident); ok && x.Name == alias && (sel.Sel.Name == "Component" || sel.Sel.Name == "LiveComponent") {
+				switch e := fld.Type.(type) {
+				case *ast.SelectorExpr:
+					if x, ok := e.X.(*ast.Ident); ok && x.Name == alias && (e.Sel.Name == "Component" || e.Sel.Name == "LiveComponent" || e.Sel.Name == "Layout") {
 						types = append(types, n.Name.Name)
+					} else {
+						types = append(types, "?"+n.Name.Name+"="+e.Sel.Name) // maybe a component
 					}
+				case *ast.Ident:
+					types = append(types, "?"+n.Name.Name+"="+e.Name)
 				}
 			}
 		}

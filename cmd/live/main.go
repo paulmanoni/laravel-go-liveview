@@ -1,5 +1,6 @@
 // Command live runs the go command with components registered for you:
-// every struct that embeds live.Component or live.LiveComponent gets its
+// every struct that embeds live.Component, live.LiveComponent or
+// live.Layout gets its
 // live.Register call through a build overlay, so no file is written to
 // your project.
 //

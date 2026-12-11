@@ -3,6 +3,7 @@ package live
 import (
 	"fmt"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -153,14 +154,14 @@ func TestPagesBesideStructs(t *testing.T) {
 }
 
 type AppLayout struct {
-	Component
+	Layout
 	Title    string `default:"App"`
 	Children Node
 }
 
 var _ = Register[AppLayout]()
 
-// A layout is a component: the page is its Children, and the page's
+// A layout is a component embedding live.Layout: the page is its Children, and the page's
 // scripts end its <head>.
 func TestLayoutComponent(t *testing.T) {
 	fsys := fstest.MapFS{
@@ -176,7 +177,7 @@ func TestLayoutComponent(t *testing.T) {
 		t.Fatalf("misnamed import: %v", err)
 	}
 	fsys["app_layout.html"].Data = []byte(strings.ReplaceAll(string(fsys["app_layout.html"].Data), "Nav", "Badge"))
-	e, err := New(Config{Templates: fsys, Layout: "AppLayout"})
+	e, err := New(Config{Templates: fsys}) // the one layout with a template
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -194,7 +195,7 @@ func TestLayoutComponent(t *testing.T) {
 	}
 	for layout, want := range map[string]string{
 		"AppLayot": `Config.Layout "AppLayot": no component AppLayot (did you mean AppLayout?)`,
-		"Badge":    `the layout Badge has no Children live.Node field`,
+		"Badge":    `Badge is a component, not a layout; embed live.Layout instead`,
 	} {
 		if _, err := New(Config{Templates: fsys, Layout: layout}); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%s: got %v, want %s", layout, err, want)
@@ -203,3 +204,88 @@ func TestLayoutComponent(t *testing.T) {
 }
 
 func (appPage) Title() string { return "Pens" }
+
+type bareLayout struct{ Layout }
+
+type SideLayout struct {
+	Layout
+	Children Node
+}
+
+var _ = Register[SideLayout]()
+
+func TestLayoutMarker(t *testing.T) {
+	if _, err := describe(reflect.TypeFor[bareLayout]()); err == nil || !strings.Contains(err.Error(), "embeds live.Layout, so it has a Children live.Node field") {
+		t.Errorf("no Children: %v", err)
+	}
+	fsys := fstest.MapFS{
+		"shop.html":        {Data: []byte(`<p></p>`)},
+		"app_layout.html":  {Data: []byte(`<html><body>{{.Children}}</body></html>`)},
+		"side_layout.html": {Data: []byte(`<html><body><aside></aside>{{.Children}}</body></html>`)},
+	}
+	if _, err := New(Config{Templates: fsys}); err == nil || !strings.Contains(err.Error(), "AppLayout, SideLayout all embed live.Layout; name the one pages use in Config.Layout") {
+		t.Errorf("two layouts: %v", err)
+	}
+	e, err := New(Config{Templates: fsys, Layout: "SideLayout"})
+	if err != nil || e.layout.typ.Name() != "SideLayout" {
+		t.Errorf("picked: %v", err)
+	}
+}
+
+// Shell is a layout of a kit: a whole document.
+type Shell struct {
+	Layout
+	Title    string `default:"Kit"`
+	Children Node
+}
+
+// SiteLayout embeds it: its own template renders, then Shell's around it,
+// as if written <Shell><Card>…</Card></Shell>.
+type SiteLayout struct {
+	Shell
+	Title    string `default:"My app"`
+	Children Node
+}
+
+var (
+	_ = Register[Shell]()
+	_ = Register[SiteLayout]()
+)
+
+func TestEmbeddedComponent(t *testing.T) {
+	fsys := fstest.MapFS{
+		"shop.html":            {Data: []byte(`<p>page</p>`)},
+		"shell.html":           {Data: []byte(`<!doctype html><html><head><title>{{.Title}}</title></head><body>{{.Children}}</body></html>`)},
+		"site_layout.html":     {Data: []byte(`<Card :title=".Title">{{.Children}}</Card><script setup>import Card from "./components/card"</script>`)},
+		"components/card.html": {Data: []byte(shopComponents["components/card.html"])},
+		// The kit's layout also works as a tag.
+		"tagged.html": {Data: []byte(`<script setup>import Shell from "./shell"</script><Shell title="T"><i>x</i></Shell>`)},
+	}
+	e, err := New(Config{Templates: fsys, Layout: "SiteLayout"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := httptest.NewRecorder()
+	if err := e.writeDocument(w, &shop{}, `<p>page</p>`); err != nil {
+		t.Fatal(err)
+	}
+	if want := `<title>My app</title><script defer src="/_live/live.js"></script></head><body><section class="card"><h2>My app</h2><p>page</p></section></body>`; !strings.Contains(w.Body.String(), want) {
+		t.Errorf("got\n%s\nwant\n%s", w.Body.String(), want)
+	}
+	w = httptest.NewRecorder()
+	if err := e.writeDocument(w, &appPage{}, `<p>page</p>`); err != nil || !strings.Contains(w.Body.String(), `<title>Pens</title>`) {
+		t.Errorf("the page's title reaches the kit's layout: %v\n%s", err, w.Body.String())
+	}
+	got, err := e.render(&taggedPage{})
+	if err != nil || !strings.Contains(got, `<title>T</title></head><body><i>x</i></body>`) {
+		t.Errorf("as a tag: %v %s", err, got)
+	}
+	// Without Config.Layout, SiteLayout is the one: Shell is inside it.
+	if e, err := New(Config{Templates: fsys}); err != nil || e.layout.typ.Name() != "SiteLayout" {
+		t.Errorf("default: %v", err)
+	}
+}
+
+type taggedPage struct{}
+
+func (taggedPage) Template() string { return "tagged" }

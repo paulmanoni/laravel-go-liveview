@@ -144,6 +144,15 @@ func loadTemplates(fsys fs.FS, tracking, vite bool, funcs ...template.FuncMap) (
 	// attributes against it.
 	for i, f := range files {
 		cf := files2[f.tag]
+		if b := cf.ct.base; b != nil {
+			if files2[b.tag] == nil {
+				return nil, nil, nil, nil, fmt.Errorf("live: %s: %s embeds %s, whose template isn't among the templates", f.name, cf.ct.typ.Name(), b.typ.Name())
+			}
+			if f.script.hasScript() {
+				return nil, nil, nil, nil, fmt.Errorf("live: %s: %s embeds %s, which wraps it: put its scripts in a component it uses", f.name, cf.ct.typ.Name(), b.typ.Name())
+			}
+			continue // the embedded component's root takes the attributes
+		}
 		setup := ""
 		if f.script.hasScript() {
 			setup = f.tag
@@ -239,6 +248,11 @@ func loadTemplates(fsys fs.FS, tracking, vite bool, funcs ...template.FuncMap) (
 		switch {
 		case f.tag != "" && files2[f.tag].ct.live:
 			body = `{{define "x-` + f.tag + `"}}{{lvC $}}` + strings.TrimSpace(out) + `{{lvE}}{{end}}`
+		case f.tag != "" && files2[f.tag].ct.base != nil:
+			// Rendered first, then as the Children of the component it
+			// embeds.
+			body = `{{define "x-` + f.tag + `"}}{{template "x-` + files2[f.tag].ct.base.tag + `" (lvBase $ "` + f.tag + `")}}{{end}}` +
+				`{{define "x-` + f.tag + `:own"}}` + strings.TrimSpace(out) + `{{end}}`
 		case f.tag != "":
 			body = `{{define "x-` + f.tag + `"}}` + strings.TrimSpace(out) + `{{end}}`
 		case strings.Contains(f.src, "{{define"):
