@@ -181,7 +181,8 @@ livelaravel.Live("/counter", &live.Counter{})                     // routes/web.
 
 Templates live in `resources/views`, each `.html` beside its `.go` struct,
 and have the framework's view helpers (`route`, `csrfField`, `old`, `can`, `upper`, …).
-`laravel live:dev` runs the app and registers your components for you.
+`laravel live:dev` runs the app and registers your components for you;
+`laravel live:build` builds it the same way.
 
 ## Tools
 
