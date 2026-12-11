@@ -51,7 +51,7 @@ func scriptFS(spark string) fstest.MapFS {
 	return fstest.MapFS{
 		"spark.html":           {Data: []byte(`<main>{{range .Sales}}<x-sparkline :points="list ." />{{end}}<script src="/x.js"></script><script type="application/json">{"a":1}</script></main>`)},
 		"sparkline.html":       {Data: []byte(spark)},
-		"tally.html":         {Data: []byte(`<b>{{.N}}</b>`)},
+		"tally.html":           {Data: []byte(`<b>{{.N}}</b>`)},
 		"lib/draw.js":          {Data: []byte(`import { util } from "./util.js"; export const draw = () => util;`)},
 		"lib/util.js":          {Data: []byte(`export const util = {};`)},
 		"lib/side.js":          {Data: []byte(`window.side = true;`)},
