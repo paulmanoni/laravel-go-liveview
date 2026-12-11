@@ -39,11 +39,11 @@ type componentFile struct {
 // loadTemplates reads pages (other *.html at the root) and the templates of
 // registered components (<name>.html anywhere, components/**/*.html), compiles component tags
 // and @event attributes, and parses the result.
-func loadTemplates(fsys fs.FS, funcs ...template.FuncMap) (*template.Template, map[string][]handlerUse, error) {
+func loadTemplates(fsys fs.FS, tracking bool, funcs ...template.FuncMap) (*template.Template, map[string][]handlerUse, error) {
 	handlers := map[string][]handlerUse{}
 	comps := registered()
 	set := &templateSet{comps: comps}
-	t := template.New("").Funcs(builtinFuncs).Funcs(set.funcs())
+	t := template.New("").Funcs(builtinFuncs).Funcs(skipFuncs).Funcs(set.funcs())
 	for _, f := range funcs {
 		t = t.Funcs(f)
 	}
@@ -147,7 +147,7 @@ func loadTemplates(fsys fs.FS, funcs ...template.FuncMap) (*template.Template, m
 			return nil, nil, fmt.Errorf("live: %s: %w", f.name, err)
 		}
 	}
-	if err := prepare(t); err != nil {
+	if err := prepare(t, tracking); err != nil {
 		return nil, nil, fmt.Errorf("live: %w", err)
 	}
 	set.t = t

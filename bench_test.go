@@ -8,11 +8,13 @@ import (
 	"testing/fstest"
 )
 
+const bigTpl = `{{define "big"}}<table>{{range .Rows}}<tr id="r{{.ID}}"><td>{{.Name}}</td><td>{{.Hot}}</td></tr>{{end}}</table>{{end}}`
+
 // tableSession is a joined session of a page with an n-row table.
 func tableSession(tb testing.TB, e *Engine, n int) *Session {
 	if e == nil {
 		var err error
-		e, err = New(Config{Templates: fstest.MapFS{"big.html": {Data: []byte(`{{define "big"}}<table>{{range .Rows}}<tr id="r{{.ID}}"><td>{{.Name}}</td><td>{{.Hot}}</td></tr>{{end}}</table>{{end}}`)}}})
+		e, err = New(Config{Templates: fstest.MapFS{"big.html": {Data: []byte(bigTpl)}}})
 		if err != nil {
 			tb.Fatal(err)
 		}
@@ -29,18 +31,33 @@ func tableSession(tb testing.TB, e *Engine, n int) *Session {
 	return s
 }
 
-func benchEvent(b *testing.B, rows int) {
-	s := tableSession(b, nil, rows)
+func (p *bigTable) Toggle(ctx context.Context, i int) error {
+	p.Rows[i].Hot = !p.Rows[i].Hot
+	return nil
+}
+
+// benchEvent times an event that changes one row.
+func benchEvent(b *testing.B, rows int, noTracking bool) {
+	defer func(v bool) { verifyTracking = v }(verifyTracking)
+	verifyTracking = false
+	e, err := New(Config{Templates: fstest.MapFS{"big.html": {Data: []byte(bigTpl)}}, NoTracking: noTracking})
+	if err != nil {
+		b.Fatal(err)
+	}
+	s := tableSession(b, e, rows)
 	args := map[string]any{"$args": []any{float64(rows / 2)}}
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		s.Event(context.Background(), "Edit", args)
+		if p := s.Event(context.Background(), "Toggle", args); len(p.Trees) != 1 {
+			b.Fatalf("%+v", p)
+		}
 	}
 }
 
-func BenchmarkEvent10Rows(b *testing.B)   { benchEvent(b, 10) }
-func BenchmarkEvent1000Rows(b *testing.B) { benchEvent(b, 1000) }
+func BenchmarkEvent10Rows(b *testing.B)             { benchEvent(b, 10, false) }
+func BenchmarkEvent1000Rows(b *testing.B)           { benchEvent(b, 1000, false) }
+func BenchmarkEvent1000RowsNoTracking(b *testing.B) { benchEvent(b, 1000, true) }
 
 // What a joined session of a 1,000-row table holds, data included.
 func TestSessionMemory(t *testing.T) {

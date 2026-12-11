@@ -2,6 +2,7 @@ package live
 
 import (
 	"encoding/json"
+	"reflect"
 	"strings"
 )
 
@@ -30,6 +31,46 @@ type shadow struct {
 	// back when that entry goes as HTML instead.
 	newStatics []int
 	newStrs    []uint64
+
+	// deps are, per instance, the dependency hashes of the parts the
+	// browser holds; stale is set when a kept part doesn't stand where
+	// the browser holds it (track.go).
+	deps  map[string]map[uint64]bool
+	stale bool
+}
+
+// snapshot is a shadow's state before a reply, to go back to when the
+// reply is dropped.
+type snapshot struct {
+	sent     []uint64
+	strs     map[uint64]int
+	trees    map[string]*hframe
+	htmlOnly map[string]bool
+	deps     map[string]map[uint64]bool
+}
+
+func (sh *shadow) snapshot() snapshot {
+	s := snapshot{sent: append([]uint64(nil), sh.sent...), strs: make(map[uint64]int, len(sh.strs)),
+		trees: make(map[string]*hframe, len(sh.trees)), htmlOnly: make(map[string]bool, len(sh.htmlOnly)),
+		deps: make(map[string]map[uint64]bool, len(sh.deps))}
+	for k, v := range sh.strs {
+		s.strs[k] = v
+	}
+	for k, v := range sh.trees {
+		s.trees[k] = v
+	}
+	for k, v := range sh.htmlOnly {
+		s.htmlOnly[k] = v
+	}
+	for k, v := range sh.deps {
+		s.deps[k] = v
+	}
+	return s
+}
+
+func (sh *shadow) restore(s snapshot) {
+	sh.sent, sh.strs, sh.trees, sh.htmlOnly, sh.deps = s.sent, s.strs, s.trees, s.htmlOnly, s.deps
+	sh.stale = false
 }
 
 // hframe is a frame as the browser holds it: per dynamic, a string's
@@ -39,11 +80,15 @@ type shadow struct {
 type hframe struct {
 	sid  int32
 	key  uint64 // its key's hash as a loop item; 0 for none
+	dep  uint64 // the dependency hash it was rendered from; 0 for none
 	vals []uint64
 	kids []any
 }
 
-type hblock struct{ items []*hframe }
+type hblock struct {
+	items []*hframe
+	dep   uint64
+}
 
 // lstr is a long string kept whole for token patches.
 type lstr struct {
@@ -52,7 +97,7 @@ type lstr struct {
 }
 
 func newShadow(st *staticTable) *shadow {
-	return &shadow{st: st, strs: map[uint64]int{}, trees: map[string]*hframe{}, htmlOnly: map[string]bool{}}
+	return &shadow{st: st, strs: map[uint64]int{}, trees: map[string]*hframe{}, htmlOnly: map[string]bool{}, deps: map[string]map[uint64]bool{}}
 }
 
 const (
@@ -89,6 +134,10 @@ func (sh *shadow) enc(n any) any {
 	case string:
 		return sh.str(n)
 	case *tframe:
+		if n.keep != 0 {
+			sh.stale = true // a kept part where the browser holds none
+			return ""
+		}
 		// The id first: a frame's first occurrence in the JSON carries its
 		// statics, and the frame comes before its dynamics.
 		id := sh.sid(n)
@@ -106,6 +155,10 @@ func (sh *shadow) enc(n any) any {
 		}
 		return map[string]any{"t": id, "s": n.s, "d": d}
 	case *tblock:
+		if n.keep != 0 {
+			sh.stale = true
+			return ""
+		}
 		items := make([]any, len(n.items))
 		for i, it := range n.items {
 			items[i] = sh.enc(it)
@@ -133,8 +186,15 @@ func (sh *shadow) str(s string) any {
 
 // keepFrame is f as the shadow holds it; budget is what is left for
 // long strings kept whole.
-func (sh *shadow) keepFrame(f *tframe, budget *int) *hframe {
-	h := &hframe{sid: int32(sh.sid(f)), vals: make([]uint64, len(f.d))}
+func (sh *shadow) keepFrame(f *tframe, budget *int, deps map[uint64]bool) *hframe {
+	if f.keep != 0 {
+		deps[f.held.dep] = true
+		return f.held
+	}
+	h := &hframe{sid: int32(sh.sid(f)), dep: f.dep, vals: make([]uint64, len(f.d))}
+	if f.dep != 0 {
+		deps[f.dep] = true
+	}
 	kid := func(i int, v any) {
 		if h.kids == nil {
 			h.kids = make([]any, len(f.d))
@@ -150,13 +210,24 @@ func (sh *shadow) keepFrame(f *tframe, budget *int) *hframe {
 				kid(i, &lstr{h: h.vals[i], s: strings.Clone(x)})
 			}
 		case *tframe:
-			kid(i, sh.keepFrame(x, budget))
+			kid(i, sh.keepFrame(x, budget, deps))
 		case *tblock:
-			b := &hblock{items: make([]*hframe, len(x.items))}
+			if x.keep != 0 {
+				deps[x.held.dep] = true
+				keepDeps(x.held, deps)
+				kid(i, x.held)
+				continue
+			}
+			b := &hblock{dep: x.dep, items: make([]*hframe, len(x.items))}
+			if x.dep != 0 {
+				deps[x.dep] = true
+			}
 			for j, it := range x.items {
-				b.items[j] = sh.keepFrame(it, budget)
-				if k := itemKey(it); k != "" {
-					b.items[j].key = hashStr(k)
+				b.items[j] = sh.keepFrame(it, budget, deps)
+				if it.keep == 0 {
+					if k := itemKey(it); k != "" {
+						b.items[j].key = hashStr(k)
+					}
 				}
 			}
 			kid(i, b)
@@ -165,6 +236,15 @@ func (sh *shadow) keepFrame(f *tframe, budget *int) *hframe {
 		}
 	}
 	return h
+}
+
+// keepDeps adds the dependency hashes of a kept block's items.
+func keepDeps(b *hblock, deps map[uint64]bool) {
+	for _, it := range b.items {
+		if it.dep != 0 {
+			deps[it.dep] = true
+		}
+	}
 }
 
 // held is dynamic i of h as diff takes it.
@@ -206,6 +286,14 @@ func (sh *shadow) diff(old, neu any) (any, bool) {
 		}
 		return sh.str(n), true
 	case *tframe:
+		if n.keep != 0 {
+			if o, ok := old.(*hframe); ok && o.dep == n.keep {
+				n.held = o
+				return nil, false
+			}
+			sh.stale = true
+			return nil, false
+		}
 		if o, ok := old.(*hframe); ok && int(o.sid) == sh.sid(n) {
 			u := map[string]any{}
 			for i := range n.d {
@@ -219,6 +307,14 @@ func (sh *shadow) diff(old, neu any) (any, bool) {
 			return map[string]any{"u": u}, true
 		}
 	case *tblock:
+		if n.keep != 0 {
+			if o, ok := old.(*hblock); ok && o.dep == n.keep {
+				n.held = o
+				return nil, false
+			}
+			sh.stale = true
+			return nil, false
+		}
 		if o, ok := old.(*hblock); ok {
 			steps, changed := sh.loop(o.items, n.items)
 			if !changed {
@@ -248,7 +344,56 @@ func (sh *shadow) loop(old []*hframe, neu []*tframe) ([]any, bool) {
 		}
 		steps = append(steps, n)
 	}
+	// A kept item is the browser's item of its dependency hash: most
+	// often the one at its own place.
+	var claimed []bool
+	var lost bool
+	for i, n := range neu {
+		if n.keep == 0 {
+			continue
+		}
+		if i < len(old) && old[i].dep == n.keep {
+			if claimed == nil {
+				claimed = make([]bool, len(old))
+			}
+			n.held, claimed[i] = old[i], true
+		} else {
+			lost = true
+		}
+	}
+	if lost {
+		byDep := map[uint64][]int{}
+		for i := len(old) - 1; i >= 0; i-- {
+			if d := old[i].dep; d != 0 && (claimed == nil || !claimed[i]) {
+				byDep[d] = append(byDep[d], i)
+			}
+		}
+		for _, n := range neu {
+			if n.keep == 0 || n.held != nil {
+				continue
+			}
+			js := byDep[n.keep]
+			if len(js) == 0 {
+				sh.stale = true
+				return nil, false
+			}
+			n.held = old[js[len(js)-1]]
+			byDep[n.keep] = js[:len(js)-1]
+		}
+	}
 	item := func(o *hframe, n *tframe, move int) {
+		if n.keep != 0 {
+			switch {
+			case n.held != o && move < 0:
+				sh.stale = true // by position, at another item's place
+			case move >= 0:
+				steps = append(steps, map[string]any{"m": move})
+				changed = true
+			default:
+				run(1)
+			}
+			return
+		}
 		if int(o.sid) != sh.sid(n) {
 			if move < 0 {
 				run(-1) // the cursor's old item goes
@@ -352,11 +497,15 @@ func newItemKeys(items []*tframe) ([]uint64, bool) {
 	out := make([]uint64, len(items))
 	seen := make(map[uint64]bool, len(items))
 	for i, it := range items {
-		k := itemKey(it)
-		if k == "" {
+		var h uint64
+		if it.keep != 0 {
+			h = it.held.key
+		} else if k := itemKey(it); k != "" {
+			h = hashStr(k)
+		}
+		if h == 0 {
 			return nil, false
 		}
-		h := hashStr(k)
 		if seen[h] {
 			return nil, false
 		}
@@ -516,18 +665,27 @@ func (sh *shadow) entries(insts map[string]*tframe, order []string) []TreeEntry 
 		budget := longBudget
 		old, held := sh.trees[id]
 		sh.newStatics, sh.newStrs = sh.newStatics[:0], sh.newStrs[:0]
+		deps := make(map[uint64]bool, len(sh.deps[id]))
 		if !held || sh.htmlOnly[id] {
 			out = append(out, TreeEntry{ID: id, Full: true, Tree: sh.enc(t)})
+			if sh.stale {
+				return nil
+			}
 			delete(sh.htmlOnly, id)
-			sh.trees[id] = sh.keepFrame(t, &budget)
+			sh.trees[id] = sh.keepFrame(t, &budget, deps)
+			sh.deps[id] = deps
 			continue
 		}
 		c, changed := sh.diff(old, t)
-		sh.trees[id] = sh.keepFrame(t, &budget)
+		if sh.stale {
+			return nil
+		}
+		sh.trees[id] = sh.keepFrame(t, &budget, deps)
+		sh.deps[id] = deps
 		if !changed {
 			continue
 		}
-		if !hasRefs(t) {
+		if !hasRefs(t) && !hasKept(t) {
 			h := htmlOf(t, nil)
 			if len(h)+16 < size(c) {
 				out = append(out, TreeEntry{ID: id, HTML: &h})
@@ -544,6 +702,19 @@ func (sh *shadow) entries(insts map[string]*tframe, order []string) []TreeEntry 
 		out = append(out, TreeEntry{ID: id, Tree: c})
 	}
 	return out
+}
+
+// differs is the first instance of a full render that the shadow holds
+// differently, or "".
+func (sh *shadow) differs(insts map[string]*tframe, order []string) string {
+	for _, id := range order {
+		budget := longBudget
+		h := sh.keepFrame(insts[id], &budget, map[uint64]bool{})
+		if !reflect.DeepEqual(h, sh.trees[id]) {
+			return id
+		}
+	}
+	return ""
 }
 
 // forget drops the instances the browser no longer reaches from c0.
@@ -577,6 +748,33 @@ func (sh *shadow) forget() {
 		if !reach[id] {
 			delete(sh.trees, id)
 			delete(sh.htmlOnly, id)
+			delete(sh.deps, id)
 		}
 	}
+}
+
+// hasKept reports whether a tree holds kept parts, which only the
+// browser can write out.
+func hasKept(n any) bool {
+	switch n := n.(type) {
+	case *tframe:
+		if n.keep != 0 {
+			return true
+		}
+		for _, d := range n.d {
+			if hasKept(d) {
+				return true
+			}
+		}
+	case *tblock:
+		if n.keep != 0 {
+			return true
+		}
+		for _, it := range n.items {
+			if hasKept(it) {
+				return true
+			}
+		}
+	}
+	return false
 }

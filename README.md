@@ -293,6 +293,13 @@ page. It renders in the browser; the server sends its props.
 - The server keeps no rendered HTML: what the browser holds is kept as
   hashes, and the static markup once per process. A joined 1,000-row table
   costs about 140 KB per tab, the rows' own 44 KB included.
+- **Skipped parts.** Each `if`, `with` and `range` of a template, and each
+  item of a range, is skipped on an event when the fields it reads are
+  the same as when the browser got it. Changing one row of a 1,000-row
+  table runs that row only. A part that calls a method, a template or a
+  function of yours always runs. Tests (and `LIVE_VERIFY=1`) render in
+  full after each event and fail if a skip was wrong; `Config.NoTracking`
+  turns skipping off.
 - The browser morphs only the components whose trees changed. Don't change
   the DOM inside a live page from other JavaScript, except under an
   element marked `lv-ignore`.

@@ -23,6 +23,7 @@ type renderPass struct {
 	seen     map[string]bool
 	count    map[string]int
 	owners   []any
+	occ      map[occKey]int // per instance and tracked part, how often it ran
 }
 
 // renders maps a template root ($) to its render and live scope.
