@@ -62,6 +62,26 @@ func TestIsland(t *testing.T) {
 	}
 }
 
+// Children are a fallback the server renders until the island mounts;
+// load, class and style go on the island's element.
+func TestIslandFallback(t *testing.T) {
+	e, err := engineWith(t, map[string]string{
+		"planner.html": `<island:week :days=".Days" load="visible" class="h-{{len .Days}}"><p>Loading {{len .Days}} days</p><x-badge n="3" /></island:week><i>after</i>`,
+		"badge.html":   `<em>{{.N}}</em>`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := e.render(&planner{Days: []string{"mon", "tue"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `<div lv-ignore data-lv-island="Week" data-lv-load="visible" class="h-2" data-lv-props="{&#34;days&#34;:[&#34;mon&#34;,&#34;tue&#34;]}" data-lv-bind="{}" data-lv-events="{}"><p>Loading 2 days</p><em>3</em></div><i>after</i>`
+	if got != want {
+		t.Fatalf("got  %s\nwant %s", got, want)
+	}
+}
+
 func TestIslandTag(t *testing.T) {
 	files := map[string]string{
 		"planner.html": `<p>{{.Picked}}</p><island:week :days=".Days" bind:picked="Picked" @book="Book" size="lg" />`,
@@ -86,7 +106,7 @@ func TestIslandTag(t *testing.T) {
 		}
 	}
 	for src, want := range map[string]string{
-		`<island:week>x</island:week>`:          `takes no children`,
+		`<island:week load="soon" />`:           `load is eager, visible or idle`,
 		`<island:week @book="Book(1)" />`:       `the island passes the arguments`,
 		`<island:week bind:picked="Note" />`:    `not writable from the browser`,
 		`<island:week bind:picked=".Picked" />`: `name an exported field`,

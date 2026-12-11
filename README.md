@@ -260,8 +260,30 @@ sends it props.
   event with whatever the island passes.
 - Props update in place when the server renders them differently.
 
-With React or plain JavaScript, register a function that mounts the
-island and returns how to update and remove it:
+React works the same way through `/_live/react.js`. A bound prop arrives
+as a controlled value: `bind:stars` gives the component `stars` and
+`onStarsChange(value)`.
+
+```js
+import { createElement } from "react";
+import { createRoot } from "react-dom/client";
+import { reactIsland } from "/_live/react.js";
+Live.island("Stars", reactIsland({ createElement, createRoot }, Stars));
+```
+
+The tag's children render on the server and show until the island
+mounts. `load="visible"` or `load="idle"` delays loading the island;
+`class` and `style` go on its element, so you can reserve its space:
+
+```html
+<island:chart :data=".Sales" load="visible" class="h-64">
+  <p>Loading chart…</p>
+</island:chart>
+```
+
+`Live.lazyIsland("Chart", () => import("./chart.js"))` fetches the
+island's code only when a page shows it. For any other library, register
+a function that mounts the island and returns how to update and remove it:
 
 ```js
 Live.island("Stars", (el, props, live) => {

@@ -19,6 +19,9 @@ var clientJS []byte
 //go:embed client/vue.js
 var vueJS []byte
 
+//go:embed client/react.js
+var reactJS []byte
+
 // clientMsg is what the browser sends.
 type clientMsg struct {
 	T    string         `json:"t"` // "join", "event" or "resync"
@@ -44,10 +47,12 @@ func (e *Engine) Runtime() http.Handler {
 		w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
 		_, _ = w.Write([]byte(strings.Replace(string(clientJS), "__LIVE_PREFIX__", template.JSEscapeString(e.cfg.Prefix), 1)))
 	})
-	mux.HandleFunc("GET "+e.cfg.Prefix+"/vue.js", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
-		_, _ = w.Write(vueJS)
-	})
+	for name, src := range map[string][]byte{"vue.js": vueJS, "react.js": reactJS} {
+		mux.HandleFunc("GET "+e.cfg.Prefix+"/"+name, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+			_, _ = w.Write(src)
+		})
+	}
 	mux.HandleFunc("GET "+e.cfg.Prefix+"/ws", e.serveSocket)
 	return mux
 }

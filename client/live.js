@@ -16,12 +16,19 @@
 
   // Islands: client components mounted where a template calls island.
   // Live.island(name, mount) registers one; mount(el, props, live)
-  // returns {update(props), destroy()} (or nothing).
+  // returns {update(props), destroy()} (or nothing). Live.lazyIsland(name,
+  // load) registers one whose mount load() resolves to, fetched only when
+  // a page shows it. data-lv-load says when: eager (default), visible or
+  // idle. The element's server-rendered children show until it mounts.
   const registry = new Map();
   const roots = [];
   const Live = (window.Live = window.Live || {});
   Live.island = (name, mount) => {
-    registry.set(name, mount);
+    registry.set(name, { mount });
+    roots.forEach((r) => mountIslands(r));
+  };
+  Live.lazyIsland = (name, load) => {
+    registry.set(name, { load });
     roots.forEach((r) => mountIslands(r));
   };
 
@@ -454,28 +461,59 @@
   function mountIslands(root) {
     for (const [el, inst] of root.lvIslands) {
       if (!root.contains(el)) {
-        if (inst && inst.destroy) inst.destroy();
+        if (inst.destroy) inst.destroy();
+        inst.gone = true;
         root.lvIslands.delete(el);
       }
     }
     for (const el of root.querySelectorAll("[data-lv-island]")) {
       if (root.lvIslands.has(el)) continue;
-      const mount = registry.get(el.getAttribute("data-lv-island"));
-      if (!mount) continue;
-      const live = {
-        set(prop, value) {
-          const field = parse(el, "data-lv-bind")[prop];
-          if (!field) throw new Error("live: island prop " + prop + " is not bound; use bind in the template");
-          root.lvSend({ t: "event", c: scope(root, el), name: "$set", args: { field, value } });
-        },
-        push(name, args) {
-          root.lvSend({ t: "event", c: scope(root, el), name, args: args || {} });
-        },
-      };
-      let inst = mount(el, islandProps(root, el), live);
-      if (typeof inst === "function") inst = { destroy: inst };
-      root.lvIslands.set(el, inst || {});
+      const entry = registry.get(el.getAttribute("data-lv-island"));
+      if (!entry) continue;
+      // Held until mounted, so a morph still updates its props.
+      const pending = {};
+      root.lvIslands.set(el, pending);
+      when(el, async () => {
+        let mount = entry.mount;
+        if (!mount) mount = entry.mount = await entry.load();
+        if (mount && typeof mount === "object" && mount.default) mount = mount.default;
+        if (pending.gone || root.lvIslands.get(el) !== pending) return;
+        el.replaceChildren();
+        let inst = mount(el, islandProps(root, el), islandLive(root, el));
+        if (typeof inst === "function") inst = { destroy: inst };
+        root.lvIslands.set(el, inst || {});
+      });
     }
+  }
+
+  // when runs mount as the element's data-lv-load asks.
+  function when(el, mount) {
+    const run = () => mount().catch((e) => console.error("live: island", el.getAttribute("data-lv-island"), e));
+    const load = el.getAttribute("data-lv-load");
+    if (load === "visible" && "IntersectionObserver" in window) {
+      const io = new IntersectionObserver((entries) => {
+        if (entries.some((e) => e.isIntersecting)) {
+          io.disconnect();
+          run();
+        }
+      });
+      io.observe(el);
+    } else if (load === "idle") {
+      (window.requestIdleCallback || ((f) => setTimeout(f, 200)))(run);
+    } else run();
+  }
+
+  function islandLive(root, el) {
+    return {
+      set(prop, value) {
+        const field = parse(el, "data-lv-bind")[prop];
+        if (!field) throw new Error("live: island prop " + prop + " is not bound; use bind in the template");
+        root.lvSend({ t: "event", c: scope(root, el), name: "$set", args: { field, value } });
+      },
+      push(name, args) {
+        root.lvSend({ t: "event", c: scope(root, el), name, args: args || {} });
+      },
+    };
   }
 
   function frag(html) {
