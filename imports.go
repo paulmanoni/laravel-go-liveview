@@ -17,7 +17,7 @@ import (
 //	</script>
 //
 // The path is the component's template without .html, relative to the
-// importing file. The tag <CartItem> exists only in that file. A page may
+// importing file, or to the templates' root with @/ ("@/components/card"). The tag <CartItem> exists only in that file. A page may
 // hold a <script setup> of imports only.
 
 // importedComponent is a component a template imports.
@@ -40,10 +40,15 @@ var defaultImport = regexp.MustCompile(`(?m)(?:^|;)[ \t]*import\s+([A-Z][\w$]*)\
 
 // resolve says whether spec, imported by file, is a component, and which.
 func (r *importResolver) resolve(file, spec string, ln int) (string, bool, error) {
-	if !strings.HasPrefix(spec, "./") && !strings.HasPrefix(spec, "../") {
+	var p string
+	switch {
+	case strings.HasPrefix(spec, "@/"):
+		p = path.Clean(spec[2:]) // from the templates' root
+	case strings.HasPrefix(spec, "./"), strings.HasPrefix(spec, "../"):
+		p = path.Join(path.Dir(file), spec)
+	default:
 		return "", false, nil // a package
 	}
-	p := path.Join(path.Dir(file), spec)
 	switch path.Ext(p) {
 	case "":
 		p += ".html"
@@ -58,6 +63,9 @@ func (r *importResolver) resolve(file, spec string, ln int) (string, bool, error
 		base := strings.TrimSuffix(path.Base(p), ".html")
 		return "", false, fmt.Errorf("%s:%d: import from %q: %s has no component struct: define a struct %s embedding live.Component, and run the app with laravel live:dev or the live command, or add var _ = live.Register[%s]()",
 			file, ln, spec, p, pascal(base), pascal(base))
+	}
+	if r.vite && strings.HasPrefix(spec, "@/") {
+		return "", false, nil // Vite's alias, if not a template
 	}
 	if path.Ext(spec) == "" && r.vite {
 		for _, ext := range []string{".js", ".mjs", ".ts", ".mts", ".jsx", ".tsx"} {

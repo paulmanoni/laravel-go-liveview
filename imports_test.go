@@ -72,3 +72,45 @@ func TestComponentImportErrors(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+// With the templates at resources/views, pages sit in any folder, @/
+// imports from the root, and another package's views load as long as
+// live doesn't render them.
+func TestViewsRoot(t *testing.T) {
+	files := map[string]string{
+		"live/shop.html":             `<script setup>import Card from "@/components/card"</script><Card title="a"><Badge n="1" /></Card><script setup>import Badge from "../components/form/badge"</script>`,
+		"app.html":                   `<html>{{viteReactRefresh}}{{.Body}}</html>`,
+		"components/button.html":     shopComponents["components/button.html"],
+		"components/card.html":       shopComponents["components/card.html"],
+		"components/form/badge.html": shopComponents["components/form/badge.html"],
+		"components/old_thing.html":  `<p>no struct, never imported</p>`,
+	}
+	_, err := engineWith(t, files)
+	if err == nil || !strings.Contains(err.Error(), "a component has one <script setup>") {
+		t.Fatalf("two setups: %v", err)
+	}
+	files["live/shop.html"] = `<script setup>import Card from "@/components/card"; import Badge from "../components/form/badge"</script><Card title="a"><Badge n="1" /></Card>`
+	got := renderPage(t, files, &shop{})
+	if want := `<section class="card"><h2>a</h2><b>1</b></section>`; !strings.Contains(got, want) {
+		t.Errorf("got %s, want %s", got, want)
+	}
+	e, err := engineWith(t, files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.render(&appPage{}); err == nil || !strings.Contains(err.Error(), `app.html: template: app.html:1: function "viteReactRefresh" not defined`) {
+		t.Errorf("rendering another package's view: %v", err)
+	}
+	files["live/shop.html"] = `<script setup>import Card from "@/components/crad"</script><Card title="a" />`
+	if _, err := engineWith(t, files); err == nil || !strings.Contains(err.Error(), `no component components/crad.html`) {
+		t.Errorf("@/ typo: %v", err)
+	}
+	files["live/shop.html"], files["shop.html"] = `<p></p>`, `<p></p>`
+	if _, err := engineWith(t, files); err == nil || !strings.Contains(err.Error(), `are both the page shop`) {
+		t.Errorf("two shops: %v", err)
+	}
+}
+
+type appPage struct{}
+
+func (appPage) Template() string { return "app" }

@@ -169,7 +169,8 @@ var _ = live.Register[Button]() // optional with the live command
 ```
 
 - A template imports each component it uses, by the path of its template
-  without `.html`. `<Button>` then exists in that file only, so a file's
+  without `.html`: relative (`./card`), or from the templates' root
+  (`@/components/card`). `<Button>` then exists in that file only, so a file's
   imports list what it depends on.
 - The import's name is the struct's name: `CartItem` for `cart_item.html`.
   A component may use its own tag without importing itself.
@@ -430,15 +431,15 @@ go get github.com/paulmanoni/laravel-go-liveview/laravel
 ```go
 // bootstrap/app.go
 laravel.Options{
-	Packages: []laravel.Package{livelaravel.New()}, // templates in resources/views/live
+	Packages: []laravel.Package{livelaravel.New()}, // templates in resources/views
 }
 
 // routes/web.go
 livelaravel.Live("/counter", &live.Counter{})
 ```
 
-Each page and component sits in `resources/views/live/`, with its `.html`
-next to its `.go` struct:
+Templates are read from `resources/views`, in any folder. Here each page
+and component sits in `live/`, with its `.html` next to its `.go` struct:
 
 ```text
 resources/views/live/
@@ -553,7 +554,11 @@ Other editors can run `live lsp` as an HTML language server.
   An attribute the root element can't take is an error, unless the struct
   has a `live.Attrs` field to collect it. `on*` attributes never fall
   through.
-- Imports: a page may hold a `<script setup>` of imports only. Slot
+- Pages sit in any folder except a `components` one, named by their base
+  name. Another package's view in the same folder, using funcs live
+  doesn't have, loads anyway and fails only if live renders it.
+- Imports: a page may hold a `<script setup>` of imports only. With the
+  Vite plugin, an `@/` path that is no template is left to Vite's alias. Slot
   content uses the imports of the file it's written in. An `<x-card>` tag
   is an error that names the import to add.
 - A page file without `{{define}}` is the template of the page it's named

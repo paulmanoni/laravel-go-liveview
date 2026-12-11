@@ -38,8 +38,9 @@ type componentFile struct {
 	rootTag string // the element extra attributes land on; "" if none
 }
 
-// loadTemplates reads pages (other *.html at the root) and the templates of
-// registered components (<name>.html anywhere, components/**/*.html), compiles component tags
+// loadTemplates reads the templates of registered components
+// (<name>.html anywhere) and pages (the other *.html, in any folder but a
+// components one, named by their base name), compiles component tags
 // and @event attributes, and parses the result.
 func loadTemplates(fsys fs.FS, tracking, vite bool, funcs ...template.FuncMap) (*template.Template, map[string][]handlerUse, []*componentScript, error) {
 	handlers := map[string][]handlerUse{}
@@ -60,9 +61,10 @@ func loadTemplates(fsys fs.FS, tracking, vite bool, funcs ...template.FuncMap) (
 	files2 := map[string]*componentFile{}
 	r := &importResolver{fsys: fsys, comps: comps, paths: map[string]string{}, files: map[string]string{}, vite: vite}
 	// A template named after a component struct (data.html for Data)
-	// is that component's, wherever it sits; so is any template under
-	// components/. Other top-level templates are pages.
+	// is that component's, wherever it sits. Other templates are pages,
+	// except in a components folder, where they wait for a struct.
 	var pages []string
+	pageAt := map[string]string{} // base name → path
 	islands := map[string]*islandFile{}
 	if err := fs.WalkDir(fsys, ".", func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -86,16 +88,18 @@ func loadTemplates(fsys fs.FS, tracking, vite bool, funcs ...template.FuncMap) (
 		// Folders only organize: the tag is the file's base name.
 		tag := strings.ReplaceAll(strings.TrimSuffix(path.Base(p), ".html"), "_", "-")
 		_, ok := comps[tag]
-		inComponents := strings.HasPrefix(p, "components/")
+		inComponents := strings.HasPrefix(p, "components/") || strings.Contains(p, "/components/")
 		switch {
 		case !ok && !inComponents:
-			if !strings.Contains(p, "/") {
-				pages = append(pages, p)
+			base := path.Base(p)
+			if prev, dup := pageAt[base]; dup {
+				return fmt.Errorf("%s and %s are both the page %s; rename one", prev, p, strings.TrimSuffix(base, ".html"))
 			}
+			pageAt[base] = p
+			pages = append(pages, p)
 			return nil
 		case !ok:
-			return fmt.Errorf("%s: no component struct %s: define a struct embedding live.Component named %s and add var _ = live.Register[%s]() next to it (or build with the live command)",
-				p, pascal(tag), pascal(tag), pascal(tag))
+			return nil // imported, it says to define the struct
 		}
 		if prev, dup := r.paths[tag]; dup {
 			return fmt.Errorf("%s and %s are both the template of %s; rename one", prev, p, comps[tag].typ.Name())
@@ -181,21 +185,25 @@ func loadTemplates(fsys fs.FS, tracking, vite bool, funcs ...template.FuncMap) (
 		if err != nil {
 			return nil, nil, nil, fmt.Errorf("live: %s", spellTags(err.Error(), f.names))
 		}
-		handlers[f.name] = c.handlers
+		key := f.name
+		if f.tag == "" {
+			key = path.Base(f.name) // a page's, by its template name
+		}
+		handlers[key] = c.handlers
 		if f.script != nil {
-			uses := handlers[f.name]
+			uses := handlers[key]
 			if err := f.script.check(files2[f.tag].ct, &uses); err != nil {
 				return nil, nil, nil, fmt.Errorf("live: %w", err)
 			}
-			handlers[f.name] = uses
+			handlers[key] = uses
 		}
 		for _, b := range c.binds {
 			b.nargs = bindUse
-			handlers[f.name] = append(handlers[f.name], b)
+			handlers[key] = append(handlers[key], b)
 		}
 		if f.tag != "" && files2[f.tag].ct.live {
 			// A live component's events are its own: check them now.
-			if err := checkUses(reflect.PointerTo(files2[f.tag].ct.typ), handlers[f.name]); err != nil {
+			if err := checkUses(reflect.PointerTo(files2[f.tag].ct.typ), handlers[key]); err != nil {
 				return nil, nil, nil, err
 			}
 		}
@@ -208,11 +216,20 @@ func loadTemplates(fsys fs.FS, tracking, vite bool, funcs ...template.FuncMap) (
 		case strings.Contains(f.src, "{{define"):
 			body = out
 		default:
-			body = `{{define "` + strings.TrimSuffix(f.name, ".html") + `"}}` + out + `{{end}}`
+			body = `{{define "` + strings.TrimSuffix(path.Base(f.name), ".html") + `"}}` + out + `{{end}}`
 		}
 		body += c.slots.String()
 		if _, err := t.New(f.name).Parse(body); err != nil {
-			return nil, nil, nil, fmt.Errorf("live: %s: %s", f.name, spellTags(err.Error(), f.names))
+			msg := fmt.Sprintf("live: %s: %s", f.name, spellTags(err.Error(), f.names))
+			if f.tag == "" && strings.Contains(err.Error(), " not defined") && !strings.Contains(f.src, "{{define") {
+				// Another package's view, sharing the folder, with its
+				// own funcs: an error only if live renders it.
+				stub := `{{define "` + strings.TrimSuffix(path.Base(f.name), ".html") + `"}}{{lvBroken ` + strconv.Quote(msg) + `}}{{end}}`
+				if _, err := t.New(f.name).Parse(stub); err == nil {
+					continue
+				}
+			}
+			return nil, nil, nil, fmt.Errorf("%s", msg)
 		}
 	}
 	if err := prepare(t, tracking); err != nil {

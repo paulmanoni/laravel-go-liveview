@@ -4,7 +4,7 @@
 //   import live from "laravel-go-liveview/vite";
 //   export default { plugins: [laravel(…), live()] };
 //
-// Every .jsx, .tsx and .vue file under dir (resources/views/live) is an
+// Every .jsx, .tsx and .vue file under dir (resources/views) is an
 // island named after its file: stars.jsx is <island:stars>, registered as
 // "Stars". Each one is its own chunk, fetched only when a page shows it,
 // and mounted with the adapter its extension calls for. The registrations
@@ -109,7 +109,7 @@ const scriptId = (file, lang) => slash(file) + SCRIPT + "&lang." + (lang === "ts
 const scriptTag = /<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi;
 const islandImport = /^[ \t]*import\s+([A-Z][\w$]*)\s+from\s*["']([^"']+\.(?:vue|jsx|tsx))["']\s*;?/gm;
 // A component import names a template: import CartItem from "./cart_item".
-const componentImport = /(^|;)[ \t]*import\s+([A-Z][\w$]*)\s+from\s*["'](\.{1,2}\/[^"']*)["']/gm;
+const componentImport = /(^|;)[ \t]*import\s+([A-Z][\w$]*)\s+from\s*["']((?:\.{1,2}|@)\/[^"']*)["']/gm;
 const leadingImport = /^\s*import\s*(?:[\w$*{][^;'"]*?\bfrom\s*)?["']([^"']+)["']\s*;?/;
 const jsTypes = new Set(["", "module", "text/javascript", "application/javascript"]);
 
@@ -117,8 +117,8 @@ const jsTypes = new Set(["", "module", "text/javascript", "application/javascrip
 // <script setup> and a plain <script>, not src, inline or data blocks.
 // Component imports go, like island imports: the server compiles them.
 // With file, an extensionless import is a component's only if its
-// template exists.
-export function readComponent(src, file) {
+// template exists; @/ is from root, the templates' folder.
+export function readComponent(src, file, root) {
   const out = { setup: null, setupSrc: null, plain: null, lang: "js", islands: [] };
   for (const m of src.matchAll(scriptTag)) {
     const attrs = m[1];
@@ -142,7 +142,10 @@ export function readComponent(src, file) {
     out.setup = out.setup.replace(componentImport, (s, lead, name, spec) => {
       const ext = path.extname(spec);
       if (ext !== "" && ext !== ".html") return s;
-      if (file && !fs.existsSync(path.resolve(path.dirname(file), ext ? spec : spec + ".html"))) return s;
+      const rel = ext ? spec : spec + ".html";
+      if (spec.startsWith("@/")) {
+        if (!file || !root || !fs.existsSync(path.resolve(root, rel.slice(2)))) return s; // Vite's own @ alias
+      } else if (file && !fs.existsSync(path.resolve(path.dirname(file), rel))) return s;
       return lead + "\n".repeat(s.split("\n").length - 1);
     });
     if (!out.setup.replace(/\/\/.*|\/\*[\s\S]*?\*\//g, "").replace(/;/g, "").trim()) out.setup = null;
@@ -152,8 +155,8 @@ export function readComponent(src, file) {
 
 // componentModule is a template's scripts as one module: setup's imports
 // first, then the plain script, then setup as the default export.
-export function componentModule(src, file) {
-  const c = readComponent(src, file);
+export function componentModule(src, file, root) {
+  const c = readComponent(src, file, root);
   let imports = "";
   let setup = c.setup || "";
   for (;;) {
@@ -188,7 +191,7 @@ export function findComponents(dir) {
         continue;
       }
       if (path.extname(e.name) !== ".html") continue;
-      const c = readComponent(fs.readFileSync(p, "utf8"), p);
+      const c = readComponent(fs.readFileSync(p, "utf8"), p, dir);
       if (c.setup == null && c.setupSrc == null && c.plain == null && !c.islands.length) continue;
       out.push({
         file: p,
@@ -209,7 +212,7 @@ export default function live(options = {}) {
   return {
     name: "laravel-go-liveview",
     configResolved(config) {
-      dir = path.resolve(config.root, options.dir || "resources/views/live");
+      dir = path.resolve(config.root, options.dir || "resources/views");
       views = path.resolve(config.root, options.views || "resources/views");
     },
     resolveId(id) {
@@ -222,7 +225,7 @@ export default function live(options = {}) {
       const file = id.slice(0, id.indexOf("?"));
       this.addWatchFile(file);
       // An id ending in lang.ts is TypeScript to Vite, which strips it.
-      return { code: componentModule(fs.readFileSync(file, "utf8"), file).code, map: null };
+      return { code: componentModule(fs.readFileSync(file, "utf8"), file, views).code, map: null };
     },
     transform(code, id) {
       if (entry.test(id.split("?")[0])) return { code: `import ${JSON.stringify(VIRTUAL)};\n` + code, map: null };

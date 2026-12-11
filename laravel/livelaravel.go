@@ -5,7 +5,7 @@
 // each page's socket to the browser session that rendered it.
 //
 //	laravel.Run(laravel.Options{
-//		Packages: []laravel.Package{livelaravel.New()}, // templates in resources/views/live
+//		Packages: []laravel.Package{livelaravel.New()}, // templates in resources/views
 //		Routes: laravel.Routes{Web: func(route *routing.Router, cfg *config.Config) {
 //			livelaravel.Live("/counter", &Counter{})
 //		}},
@@ -51,7 +51,7 @@ type Package struct {
 	dev    bool // this process runs live:dev
 }
 
-// New returns the package; Templates default to resources/views/live.
+// New returns the package; Templates default to resources/views.
 // Templates are parsed when the app registers it. The package New made
 // last is the one Live and Page use.
 func New(cfg ...Config) *Package {
@@ -60,7 +60,7 @@ func New(cfg ...Config) *Package {
 		p.cfg = cfg[0]
 	}
 	if p.cfg.Templates == nil {
-		p.cfg.Templates = os.DirFS("resources/views/live")
+		p.cfg.Templates = os.DirFS("resources/views")
 	}
 	p.cfg.Funcs = withVite(p.cfg.Funcs)
 	current.Store(p)

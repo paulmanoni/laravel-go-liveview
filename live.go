@@ -185,6 +185,7 @@ var builtinFuncs = template.FuncMap{
 	"event":    func(name string) Handler { return Handler{Name: name} },
 	"stream":   streamItems,
 	"lvStream": lvStream,
+	"lvBroken": func(msg string) (string, error) { return "", errors.New(msg) },
 }
 
 func (e *Engine) templates() (*template.Template, error) {
