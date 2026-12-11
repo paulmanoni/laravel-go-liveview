@@ -409,6 +409,9 @@ laravel live:dev
   `route:list` work, and pages and events run through the web middleware.
   Inside `route.Prefix` or `route.Group`, use
   `route.Get("/orders/{order}", livelaravel.Page(&OrderShow{}))`.
+- An Inertia visit to a live page (a `<Link>`, or the redirect after an
+  Inertia form such as a sign-in) loads it in full: the page answers
+  409 with `X-Inertia-Location`.
 - `livelaravel.Request(ctx)` returns the framework request, with its
   session and user. A page's socket only joins from the browser session,
   and signed-in user, that rendered it.
