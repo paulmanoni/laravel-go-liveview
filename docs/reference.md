@@ -490,6 +490,26 @@ Other editors can run `live lsp` as an HTML language server.
 - While an event is in flight, its element has `aria-busy="true"` and the
   `lv-busy` class.
 
+## Loading after the first paint
+
+A page's `Connected(ctx)` runs once, when its browser joins, and what it
+changes is sent as a patch. Load slow data there, and show a placeholder
+until it arrives:
+
+```go
+func (p *Report) Connected(ctx context.Context) error {
+	rows, err := slowQuery(ctx)
+	p.Rows, p.Loaded = rows, true
+	return err
+}
+```
+
+```html
+{{if .Loaded}}{{range .Rows}}…{{end}}{{else}}<div class="skeleton"></div>{{end}}
+```
+
+It doesn't run again when a dropped connection rejoins.
+
 ## Component rules
 
 - `default:"…"` sets a prop's default, and `live:",required"` makes it

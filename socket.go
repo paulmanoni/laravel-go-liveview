@@ -117,6 +117,15 @@ func (e *Engine) serveSocket(w http.ResponseWriter, r *http.Request) {
 	if err := wsjson.Write(ctx, c, serverMsg{T: "render", Ref: join.Ref, Patch: s.Render()}); err != nil {
 		return
 	}
+	// What the page loads once its browser is there, such as a slow query.
+	cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	p, ok := s.connected(cctx)
+	cancel()
+	if ok {
+		if err := wsjson.Write(ctx, c, serverMsg{T: "ok", Patch: p}); err != nil {
+			return
+		}
+	}
 	for {
 		var m clientMsg
 		if err := wsjson.Read(ctx, c, &m); err != nil {

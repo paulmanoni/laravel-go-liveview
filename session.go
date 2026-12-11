@@ -36,6 +36,7 @@ type Session struct {
 	comps   map[string]*liveEntry // live components by identity path
 	byCID   map[string]string     // DOM id -> path
 	nextC   int
+	joined  bool // a browser has joined: Connected has run
 }
 
 // Command is a client-side command a handler pushes with Push.
@@ -201,6 +202,31 @@ func (s *Session) ComponentEvent(ctx context.Context, cid, name string, args map
 		return Patch{Error: s.e.errorText(err), JS: s.js}
 	}
 	return Patch{Trees: trees, JS: s.js}
+}
+
+// connected runs the page's Connected hook the first time a browser
+// joins, and returns what it changed; false when there is nothing to send.
+func (s *Session) connected(ctx context.Context) (Patch, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.joined {
+		return Patch{}, false
+	}
+	s.joined = true
+	pv := reflect.ValueOf(s.page)
+	if !pv.MethodByName("Connected").IsValid() {
+		return Patch{}, false
+	}
+	s.js, s.emits = nil, nil
+	ctx = context.WithValue(ctx, sessionKey{}, s)
+	if err := callHook(pv, "Connected", ctx, nil); err != nil {
+		return Patch{Error: s.e.errorText(err), JS: s.js}, true
+	}
+	trees, err := s.update(ctx, "", nil)
+	if err != nil {
+		return Patch{Error: s.e.errorText(err), JS: s.js}, true
+	}
+	return Patch{Trees: trees, JS: s.js}, true
 }
 
 // update renders the live component at path (the page for a nil entry)
