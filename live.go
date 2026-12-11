@@ -120,6 +120,25 @@ type Config struct {
 	// Nil compares paths only: /users?page=2 patches /users, /users/8
 	// is a navigate from /users/7.
 	SameRoute func(a, b *url.URL) bool
+
+	// Within runs each callback after the first render (an event, a
+	// patch, Connected) inside a request to the page's address, as the
+	// host builds one: its middleware, its services, its signed-in user.
+	// base is the transport's request (the POST, or the websocket's
+	// upgrade), w its response (nil on a websocket), u the page's
+	// address. Within calls run with that request's context; when the
+	// request answers before reaching the page (a redirect to sign in, a
+	// 403), it doesn't, and returns where the browser goes instead. Nil
+	// runs callbacks on the transport's own context.
+	Within func(w http.ResponseWriter, base *http.Request, u string, run func(ctx context.Context)) (visit string)
+
+	// Go runs work the engine starts in the background, such as
+	// Connected after a page shows; nil starts a goroutine.
+	Go func(ctx context.Context, work func(ctx context.Context))
+
+	// Inject fills a page's or component's dependencies from ctx: before
+	// Mount and Init, and again at the start of every callback.
+	Inject func(ctx context.Context, v any)
 }
 
 // LayoutData is what the layout template receives.
@@ -345,6 +364,8 @@ func (e *Engine) Page(newPage func() any) http.Handler {
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		page := newPage()
+		r = r.WithContext(e.injecting(r.Context()))
+		e.inject(r.Context(), page)
 		if err := callHook(reflect.ValueOf(page), "Mount", r.Context(), r); err != nil {
 			http.Error(w, e.errorText(err), statusOf(err))
 			return

@@ -433,12 +433,54 @@ laravel live:dev
   `{{if auth}}`, `{{with user}}`, `{{if can (updatePost .)}}`,
   `{{feature "billing_v2"}}`, `{{.Name | upper}}`, `{{date "Jan 2" .At}}`,
   `{{forHumans .At}}` and the list helpers. They read the page's request
-  on the first render and the socket's on events, as do `{{head "Orders"}}`
+  on the first render and each message's own request on events, as do `{{head "Orders"}}`
   and `{{dump .Order}}` (with `APP_DEBUG`). Live's own `json` and `list`
   stay; `shared` is left out. Your `Funcs` win.
 - `APP_DEBUG` turns on template reloading and full error text.
 - `go run ./laravel/example serve` runs the example. It needs an `APP_KEY`;
   then open `http://localhost:8000`.
+
+### Auth and services in every callback
+
+An event, a patch and `Connected` each run as a request to the page's
+route: its middleware run first, on any transport. So page code reads
+the user, the services and the session as a controller does:
+
+```go
+type Levels struct {
+	Rows   []models.Level
+	levels *catalog.Levels // injected from the app's services
+}
+
+func (p *Levels) Delete(ctx context.Context, id int) error {
+	r := livelaravel.Request(ctx) // this message's request
+	if err := auth.Authorize(r, policies.DeleteLevel(id)); err != nil {
+		return err
+	}
+	r.Session().Flash("status", "Deleted") // saved when the message ends
+	return p.levels.Delete(ctx, id)
+}
+```
+
+```go
+livelaravel.New().Services(func(ctx context.Context) any { return services.From(ctx) })
+```
+
+- The route's middleware guard every message, not only the first load:
+  a user who signed out, or lost a gate, is sent where the middleware
+  say (the sign-in page, a 403).
+- `livelaravel.Request(ctx)` has the route's parameters, and what the
+  route's middleware put on the context is there.
+- `Services` names where your services come from. A page's or
+  component's field whose type is a services value, or one of its
+  fields' types, is filled before `Mount` and `Init` and again for each
+  message; unexported fields too. The user and the session stay on
+  `ctx`.
+- Work the engine starts in the background, such as `Connected` after a
+  navigate, runs through `laravel.Background`: shutdown waits for it,
+  and its errors are reported.
+- On a websocket, a session the message saves keeps its cookie; a
+  sign-in or sign-out changes the page's owner, and the page reloads.
 
 ## The live command
 
@@ -500,6 +542,9 @@ Other editors can run `live lsp` as an HTML language server.
 | `NoTracking` | false | turns off skipping unchanged parts (see Performance) |
 | `Transport` | by use | pins `"websocket"`, `"sse"` or `"http"` (see Transports) |
 | `SameRoute` | same path | `func(a, b *url.URL) bool`: which addresses patch instead of navigate |
+| `Within` | none (livelaravel: the page's route) | runs each callback after the first render inside a request to the page's address; returns where to send the browser when that request answers instead |
+| `Go` | a goroutine (livelaravel: `laravel.Background`) | runs work the engine starts in the background, such as `Connected` |
+| `Inject` | none (livelaravel: `Services`) | fills a page's or component's dependencies before `Mount`/`Init` and on each callback |
 
 ## Event options
 
