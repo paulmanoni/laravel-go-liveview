@@ -70,6 +70,11 @@ type Config struct {
 	// Dev re-parses templates on every render.
 	Dev bool
 
+	// NoTracking renders every part of a page on each event. By default
+	// a part whose values haven't changed since the browser got it is
+	// skipped (see the README).
+	NoTracking bool
+
 	// Owner names who a request comes from, such as a session id plus a
 	// user id. A page's socket joins only from a request with the same
 	// owner as the request that rendered it. Nil accepts any owner.
@@ -134,7 +139,7 @@ func New(cfg Config) (*Engine, error) {
 }
 
 func (e *Engine) parse() (*template.Template, error) {
-	t, handlers, err := loadTemplates(e.cfg.Templates, e.cfg.Funcs)
+	t, handlers, err := loadTemplates(e.cfg.Templates, !e.cfg.NoTracking, e.cfg.Funcs)
 	if err == nil && e.handlers == nil {
 		e.handlers = handlers
 	}

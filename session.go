@@ -5,19 +5,27 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
+	"os"
 	"reflect"
 	"strconv"
 	"strings"
 	"sync"
+	"testing"
 	"unicode"
 )
+
+// verifyTracking renders every tracked update again in full and checks
+// the result: on in tests and with LIVE_VERIFY=1.
+var verifyTracking = testing.Testing() || os.Getenv("LIVE_VERIFY") == "1"
 
 // Session is one visitor's live page: its state, its event handlers and
 // the HTML the browser holds.
 type Session struct {
-	e    *Engine
-	id   string
-	page any
+	track bool // this render may skip parts the browser holds (track.go)
+	e     *Engine
+	id    string
+	page  any
 
 	mu sync.Mutex
 	sh *shadow // what the browser holds
@@ -187,18 +195,63 @@ func (s *Session) ComponentEvent(ctx context.Context, cid, name string, args map
 	} else {
 		entry = s.comps[path]
 	}
-	if entry != nil {
-		out, err := s.renderComponent(ctx, path, entry)
-		if err != nil {
-			return Patch{Error: s.e.errorText(err), JS: s.js}
-		}
-		return Patch{Trees: s.send(componentTrees(out)), JS: s.js}
-	}
-	out, err := s.e.renderPage(ctx, s, s.page)
+	trees, err := s.update(ctx, path, entry)
 	if err != nil {
 		return Patch{Error: s.e.errorText(err), JS: s.js}
 	}
-	return Patch{Trees: s.send(pageTrees(out)), JS: s.js}
+	return Patch{Trees: trees, JS: s.js}
+}
+
+// update renders the live component at path (the page for a nil entry)
+// again and returns what changed. Parts whose values the browser already
+// holds are skipped; if the diff finds a skipped part out of place, the
+// render runs again in full.
+func (s *Session) update(ctx context.Context, path string, entry *liveEntry) ([]TreeEntry, error) {
+	render := func(track bool) (map[string]*tframe, []string, error) {
+		s.track = track
+		defer func() { s.track = false }()
+		if entry != nil {
+			out, err := s.renderComponent(ctx, path, entry)
+			if err != nil {
+				return nil, nil, err
+			}
+			insts, order := componentTrees(out)
+			return insts, order, nil
+		}
+		out, err := s.e.renderPage(ctx, s, s.page)
+		if err != nil {
+			return nil, nil, err
+		}
+		insts, order := pageTrees(out)
+		return insts, order, nil
+	}
+	track := !s.e.cfg.NoTracking
+	snap := s.sh.snapshot()
+	insts, order, err := render(track)
+	if err != nil {
+		return nil, err
+	}
+	trees := s.send(insts, order)
+	if s.sh.stale {
+		s.sh.restore(snap)
+		if insts, order, err = render(false); err != nil {
+			return nil, err
+		}
+		trees = s.send(insts, order)
+	}
+	if track && verifyTracking {
+		// Render in full and check the browser holds the same.
+		full, order, err := render(false)
+		if err != nil {
+			return nil, err
+		}
+		if id := s.sh.differs(full, order); id != "" {
+			err := fmt.Errorf("live: change tracking skipped a part of %s that changed; set Config.NoTracking and report it", id)
+			log.Print(err)
+			return nil, err
+		}
+	}
+	return trees, nil
 }
 
 // renderComponent renders one live component again.

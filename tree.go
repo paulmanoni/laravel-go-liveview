@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"html/template"
 	"io"
+	"strconv"
 	"strings"
 	"text/template/parse"
 )
@@ -36,7 +37,7 @@ type lvCall struct {
 
 // prepare escapes the set through the dispatch template and marks the
 // escaped trees.
-func prepare(t *template.Template) error {
+func prepare(t *template.Template, tracking bool) error {
 	var names []string
 	for _, tt := range t.Templates() {
 		n := tt.Name()
@@ -71,6 +72,9 @@ func prepare(t *template.Template) error {
 			continue
 		}
 		markList(tt.Tree.Root, "")
+		if tracking {
+			track(tt.Tree.Root)
+		}
 	}
 	return nil
 }
@@ -176,7 +180,7 @@ func stripMarkers(s string) string {
 			continue
 		}
 		i++
-		if s[i] == 'c' {
+		if s[i] == 'c' || s[i] == 'h' || s[i] == 's' {
 			if k := strings.IndexByte(s[i+1:], 0); k >= 0 {
 				i += k + 1
 			}
@@ -194,9 +198,17 @@ type tframe struct {
 	sid  int    // statics id + 1, once looked up
 	ikey string // item key, once read
 	ikd  bool   // ikey was read
+	dep  uint64 // the dependency hash it was rendered from (track.go)
+	keep uint64 // kept: the browser's part of this dependency hash stands
+	held *hframe
 }
 
-type tblock struct{ items []*tframe }
+type tblock struct {
+	items []*tframe
+	dep   uint64
+	keep  uint64
+	held  *hblock
+}
 
 type tref string
 
@@ -245,6 +257,15 @@ func (p *treeParser) frame() *tframe {
 		case 'b':
 			p.i += 2
 			b := &tblock{}
+			switch k, h := p.hash(); k {
+			case 'h':
+				b.dep = h
+			case 's':
+				b.keep = h
+				p.skipTo('f')
+				push(b)
+				continue
+			}
 			for p.i+1 < len(p.src) && p.src[p.i] == 0 && p.src[p.i+1] == 'i' {
 				p.i += 2
 				b.items = append(b.items, p.frame())
@@ -267,6 +288,13 @@ func (p *treeParser) frame() *tframe {
 			}
 			p.insts[id] = inner
 			push(tref(id))
+		case 'h', 's':
+			k, h := p.hash()
+			if k == 'h' {
+				f.dep = h
+			} else {
+				f.keep = h
+			}
 		default:
 			cur.WriteByte(0)
 			p.i++
@@ -274,6 +302,21 @@ func (p *treeParser) frame() *tframe {
 	}
 	f.s = append(f.s, cur.String())
 	return f
+}
+
+// hash reads a dependency or keep marker at the cursor: its kind and hash,
+// or 0 when there is none.
+func (p *treeParser) hash() (byte, uint64) {
+	if p.i+19 > len(p.src) || p.src[p.i] != 0 || (p.src[p.i+1] != 'h' && p.src[p.i+1] != 's') || p.src[p.i+18] != 0 {
+		return 0, 0
+	}
+	h, err := strconv.ParseUint(p.src[p.i+2:p.i+18], 16, 64)
+	if err != nil {
+		return 0, 0
+	}
+	k := p.src[p.i+1]
+	p.i += 19
+	return k, h
 }
 
 func (p *treeParser) expect(c byte) {
