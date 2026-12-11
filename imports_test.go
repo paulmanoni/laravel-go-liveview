@@ -2,6 +2,7 @@ package live
 
 import (
 	"fmt"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -53,9 +54,9 @@ func TestComponentImportErrors(t *testing.T) {
 		`<script setup>import Card from "./components/card"</script><p></p>`:                                                  `shop.html:1: import Card from "./components/card" is unused; write <Card>, or remove the import`,
 		`<script setup>import Box from "./components/card"</script><Box title="a" />`:                                         `import Box from "./components/card": that is the Card component; import it as Card`,
 		`<script setup>import Card from "./components/crad"</script><Card title="a" />`:                                       `no component components/crad.html (did you mean ./components/card?)`,
-		"<script setup>\nimport Card from \"./components/card\"\nconsole.log(1)\n</script><Card title=\"a\" />":               `shop.html:1: a page's <script setup> holds only imports`,
+		"<script setup>\nimport Card from \"./components/card\"\nconsole.log(1)\n</script><Card title=\"a\" />":               `shop.html:1: a page's or layout's <script setup> holds only imports`,
 		`<script setup>import Card from "./components/card"; import Card from "./components/card"</script><Card title="a" />`: `Card is imported twice`,
-		`<script setup>import Star from "./star.vue"</script><Star />`:                                                        `a page's <script setup> imports components`,
+		`<script setup>import Star from "./star.vue"</script><Star />`:                                                        `a page's or layout's <script setup> imports components`,
 		// Messages spell tags the way the file does.
 		"<script setup>import Card from \"./components/card\"</script>\n<Card>x</Card>": `shop.html:2: <Card>: title is required`,
 	}
@@ -131,15 +132,15 @@ type appPage struct{}
 func (appPage) Template() string { return "app" }
 
 // Beside Go files, only the .html of a struct (or one defining
-// templates, like a layout) is a page.
+// templates) is a page.
 func TestPagesBesideStructs(t *testing.T) {
 	fsys := fstest.MapFS{
 		"live/order_edit.go":   {Data: []byte("package live\n\ntype OrderEdit struct {\n\tID int\n}\n")},
 		"live/order_edit.html": {Data: []byte(`<p>{{.ID}}</p>`)},
-		"live/layout.html":     {Data: []byte(`{{define "layout"}}<main>{{.Content}}</main>{{end}}`)},
+		"live/partials.html":   {Data: []byte(`{{define "row"}}<tr></tr>{{end}}`)},
 		"live/notes.html":      {Data: []byte(`{{someoneElsesFunc}} <x-card>`)},
 	}
-	e, err := New(Config{Templates: fsys, Layout: "layout"})
+	e, err := New(Config{Templates: fsys})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -150,3 +151,55 @@ func TestPagesBesideStructs(t *testing.T) {
 		t.Errorf("order_edit.html is OrderEdit's page")
 	}
 }
+
+type AppLayout struct {
+	Component
+	Title    string `default:"App"`
+	Children Node
+}
+
+var _ = Register[AppLayout]()
+
+// A layout is a component: the page is its Children, and the page's
+// scripts end its <head>.
+func TestLayoutComponent(t *testing.T) {
+	fsys := fstest.MapFS{
+		"shop.html": {Data: []byte(`<p>{{.Title}}</p>`)},
+		"app_layout.html": {Data: []byte(`<!doctype html>
+<html><head><title>{{.Title}}</title><script type="module">x()</script></head>
+<body><Nav />{{.Children}}</body></html>
+<script setup>import Nav from "./components/form/badge"</script>`)},
+		"components/form/badge.html": {Data: []byte(`<nav>{{.N}}</nav>`)},
+	}
+	_, err := New(Config{Templates: fsys, Layout: "AppLayout"})
+	if err == nil || !strings.Contains(err.Error(), "import Nav from \"./components/form/badge\": that is the Badge component; import it as Badge") {
+		t.Fatalf("misnamed import: %v", err)
+	}
+	fsys["app_layout.html"].Data = []byte(strings.ReplaceAll(string(fsys["app_layout.html"].Data), "Nav", "Badge"))
+	e, err := New(Config{Templates: fsys, Layout: "AppLayout"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var b strings.Builder
+	w := httptest.NewRecorder()
+	if err := e.writeDocument(w, &appPage{}, `<p>Pens</p>`); err != nil {
+		t.Fatal(err)
+	}
+	b.WriteString(w.Body.String())
+	got := b.String()
+	for _, want := range []string{`<title>Pens</title><script defer src="/_live/live.js"></script><script type="module">x()</script>`, `<body><nav>0</nav><p>Pens</p></body>`, `<script type="module">x()</script>`} {
+		if !strings.Contains(got, want) {
+			t.Errorf("missing %s in\n%s", want, got)
+		}
+	}
+	for layout, want := range map[string]string{
+		"AppLayot": `Config.Layout "AppLayot": no component AppLayot (did you mean AppLayout?)`,
+		"Badge":    `the layout Badge has no Children live.Node field`,
+	} {
+		if _, err := New(Config{Templates: fsys, Layout: layout}); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: got %v, want %s", layout, err, want)
+		}
+	}
+}
+
+func (appPage) Title() string { return "Pens" }

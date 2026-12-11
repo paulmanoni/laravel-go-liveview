@@ -518,7 +518,7 @@ Other editors can run `live lsp` as an HTML language server.
 |---|---|---|
 | `Templates` | required | an `fs.FS`; every `*.html` file is parsed |
 | `Funcs` | none | extra template functions |
-| `Layout` | a minimal document | the template that wraps a page on its first render; it gets `.Title`, `.Content` and `.Script` |
+| `Layout` | the component `Layout`, else a minimal document | the component that wraps a page on its first render (see below) |
 | `Prefix` | `/_live` | where `Runtime()` is mounted |
 | `SessionTTL` | 1 minute | how long a session waits for its browser to join, or to rejoin |
 | `ErrorText` | `PublicError` text, else a generic message | the text a visitor sees for a failed event |
@@ -571,6 +571,37 @@ Other editors can run `live lsp` as an HTML language server.
   (`@click`) are refused, because they belong inside its template. Events
   in slot content still go to the caller.
 - An event that a parent doesn't handle with `@name` is ignored.
+
+### Layouts
+
+A layout is a component whose template is a whole document. The page is
+its `Children`, and its `Title`, if it has one, is the page's `Title()`.
+
+```go
+type Layout struct {
+	live.Component
+	Title    string `default:"My app"`
+	Children live.Node
+}
+```
+
+```html
+<!-- layout.html -->
+<!doctype html>
+<html>
+<head><title>{{.Title}}</title></head>
+<body><Nav />{{.Children}}</body>
+</html>
+
+<script setup>import Nav from "@/components/nav"</script>
+```
+
+- A struct named `Layout` is used without config; `Config.Layout` names
+  another, like `"AppLayout"`.
+- live's scripts go in `<head>` before the layout's own, after an import
+  map. A layout's `<script>` tags stay where they are; its `<script
+  setup>` holds imports only.
+- The layout renders once, on the first load; events re-render the page.
 
 ### Component scripts
 

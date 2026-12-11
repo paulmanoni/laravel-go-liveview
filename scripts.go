@@ -58,7 +58,9 @@ var jsTypes = map[string]bool{"": true, "module": true, "text/javascript": true,
 // with its newlines, so later errors keep their line numbers. A page (tag
 // "") gives up only its <script setup>, which holds imports.
 func extractScripts(file, tag, src string, r *importResolver) (string, *componentScript, map[string]string, error) {
-	vite, page := r.vite, tag == ""
+	// A page, or a layout (a template that is a whole document), keeps
+	// its scripts where they are; its <script setup> holds imports.
+	vite, page := r.vite, tag == "" || isDocument(src)
 	cs := &componentScript{tag: tag, file: file}
 	var out strings.Builder
 	last := 0
@@ -203,6 +205,12 @@ func extractScripts(file, tag, src string, r *importResolver) (string, *componen
 		return text, nil, names, nil
 	}
 	return text, cs, names, nil
+}
+
+// isDocument is whether a template is a whole HTML document.
+func isDocument(src string) bool {
+	s := strings.ToLower(strings.TrimSpace(src))
+	return strings.HasPrefix(s, "<!doctype") || strings.HasPrefix(s, "<html")
 }
 
 var pascalTag = regexp.MustCompile(`<([A-Z][A-Za-z0-9]*)[\s/>]`)

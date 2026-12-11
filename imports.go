@@ -92,7 +92,7 @@ func (cs *componentScript) takeImports(r *importResolver, page bool) error {
 		ln := cs.setupLine + strings.Count(body[:m[0]], "\n")
 		if _, ok := islandKinds[path.Ext(spec)]; ok {
 			if page {
-				return fmt.Errorf("%s:%d: import %s from %q: a page's <script setup> imports components; import an island in a component", cs.file, ln, name, spec)
+				return fmt.Errorf("%s:%d: import %s from %q: a page's or layout's <script setup> imports components; import an island in a component", cs.file, ln, name, spec)
 			}
 			cs.islands = append(cs.islands, importedIsland{name: name, spec: spec, path: path.Join(path.Dir(cs.file), spec), line: ln})
 			cut = append(cut, [2]int{m[0], m[1]})
@@ -125,7 +125,7 @@ func (cs *componentScript) takeImports(r *importResolver, page bool) error {
 	if strings.Trim(stripJSComments(cs.setup), " \t\r\n;") == "" {
 		cs.hasSetup, cs.setup = false, ""
 	} else if page {
-		return fmt.Errorf("%s:%d: a page's <script setup> holds only imports; move the code into a component's <script setup>", cs.file, cs.setupLine)
+		return fmt.Errorf("%s:%d: a page's or layout's <script setup> holds only imports; move the code into a component's <script setup>", cs.file, cs.setupLine)
 	}
 	return nil
 }
