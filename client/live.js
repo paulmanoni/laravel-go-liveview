@@ -31,6 +31,19 @@
     registry.set(name, { load });
     roots.forEach((r) => mountIslands(r));
   };
+  // Component scripts: Live.components({tag: () => import(module)})
+  // registers the loaders /_live/components.js lists. A module's default
+  // export is its <script setup>, run for each element marked
+  // data-lv-setup when it appears; importing it runs its plain script.
+  const loaders = new Map();
+  const modules = new Map(); // tag -> promise of the setup function
+  Live.components = (map) => {
+    for (const [tag, load] of Object.entries(map)) loaders.set(tag, load);
+    roots.forEach((r) => mountSetups(r));
+  };
+  for (const [tag, load] of Object.entries(window.__lvComponents || {})) loaders.set(tag, load);
+  window.__lvComponents = {};
+
   // Islands registered before this script ran (the Vite plugin's).
   for (const [name, load] of window.__lvIslands || []) registry.set(name, { load });
   window.__lvIslands = [];
@@ -43,6 +56,7 @@
     const queue = [];
     let joined = false;
     let retry = 0;
+    let dropped = false;
 
     const send = (msg) => {
       msg.ref = ++ref;
@@ -51,9 +65,15 @@
     };
     root.lvSend = send;
     root.lvIslands = new Map();
+    root.lvSetups = new Map();
+    // Records what a patch changes, for the onUpdate of the instances
+    // around it; read synchronously, so the callback has nothing to do.
+    root.lvObs = new MutationObserver(() => {});
+    root.lvObs.observe(root, { subtree: true, childList: true, attributes: true, characterData: true });
     root.lvTrees = { statics: {}, strs: {}, trees: {}, streams: {} };
     roots.push(root);
     mountIslands(root);
+    mountSetups(root);
 
     // connect joins the page's session; after a dropped connection it
     // joins again (the server keeps the session for a while) and asks for
@@ -70,15 +90,25 @@
           retry = 0;
           root.classList.add("lv-connected");
           queue.splice(0).forEach((m) => ws.send(JSON.stringify(m)));
+          if (dropped) setupCalls(root, "reconnect");
+          dropped = false;
         }
+        root.lvObs.takeRecords(); // the scripts' own changes: not a patch
         // A failed render is not retried: that would loop.
         if (!apply(root, msg) && msg.t !== "render") send({ t: "resync" });
+        const changed = root.lvObs.takeRecords();
         syncBinds(root);
         settle(root, msg.ref);
         mountIslands(root);
+        updateSetups(root, changed);
+        mountSetups(root);
       };
       ws.onclose = () => {
         root.classList.remove("lv-connected");
+        if (joined) {
+          dropped = true;
+          setupCalls(root, "disconnect");
+        }
         // Replies in flight are lost: clear their busy state.
         for (const r of [...root.lvBusy.keys()]) settle(root, r);
         joined = false;
@@ -489,6 +519,82 @@
     }
   }
 
+  // mountSetups runs <script setup> for each new data-lv-setup element,
+  // and onDestroy for each one a patch removed.
+  function mountSetups(root) {
+    if (!root.lvSetups) return;
+    for (const [el, inst] of root.lvSetups) {
+      if (root.contains(el)) continue;
+      inst.gone = true;
+      root.lvSetups.delete(el);
+      call(inst, "destroy");
+    }
+    for (const el of root.querySelectorAll("[data-lv-setup]")) {
+      if (root.lvSetups.has(el)) continue;
+      const tag = el.getAttribute("data-lv-setup");
+      const load = loaders.get(tag);
+      if (!load) continue;
+      const inst = { props: {}, update: [], destroy: [], disconnect: [], reconnect: [], ready: false };
+      root.lvSetups.set(el, inst);
+      // What the server rendered, so a patch leaves what the script set.
+      el.lvServerAttrs = new Map([...el.attributes].map((a) => [a.name, a.value]));
+      if (!modules.has(tag)) modules.set(tag, load().then((m) => m.default));
+      modules.get(tag).then((setup) => {
+        if (inst.gone || !setup) return;
+        Object.assign(inst.props, parse(el, "data-lv-props"));
+        const on = (kind) => (fn) => {
+          if (typeof fn !== "function") throw new Error("live: " + tag + ": on" + kind[0].toUpperCase() + kind.slice(1) + " takes a function");
+          inst[kind].push(fn);
+        };
+        setup({
+          el,
+          props: inst.props,
+          onUpdate: on("update"),
+          onDestroy: on("destroy"),
+          onDisconnect: on("disconnect"),
+          onReconnect: on("reconnect"),
+          push: (name, args) => root.lvSend({ t: "event", c: scope(root, el), name, args: args || {} }),
+        });
+        inst.ready = true;
+      }).catch((e) => console.error("live: <x-" + tag + "> script:", e));
+    }
+  }
+
+  // updateSetups runs onUpdate for each instance a patch changed: its
+  // props or anything inside it.
+  function updateSetups(root, records) {
+    if (!root.lvSetups || !root.lvSetups.size || !records.length) return;
+    const hit = new Set();
+    for (const r of records) {
+      let n = r.target.nodeType === 1 ? r.target : r.target.parentElement;
+      for (; n && n !== root.parentElement; n = n.parentElement) {
+        if (n.hasAttribute && n.hasAttribute("data-lv-setup")) hit.add(n);
+      }
+    }
+    for (const el of hit) {
+      const inst = root.lvSetups.get(el);
+      if (!inst || !inst.ready || !root.contains(el)) continue;
+      const props = parse(el, "data-lv-props");
+      for (const k of Object.keys(inst.props)) if (!(k in props)) delete inst.props[k];
+      Object.assign(inst.props, props);
+      call(inst, "update");
+    }
+  }
+
+  function setupCalls(root, kind) {
+    if (root.lvSetups) for (const inst of root.lvSetups.values()) if (inst.ready) call(inst, kind);
+  }
+
+  function call(inst, kind) {
+    for (const fn of inst[kind]) {
+      try {
+        fn();
+      } catch (e) {
+        console.error("live: on" + kind[0].toUpperCase() + kind.slice(1) + ":", e);
+      }
+    }
+  }
+
   // when runs mount as the element's data-lv-load asks.
   function when(el, mount) {
     const run = () => mount().catch((e) => console.error("live: island", el.getAttribute("data-lv-island"), e));
@@ -584,11 +690,20 @@
       return;
     }
     const island = root.lvIslands.get(from);
-    if (from.hasAttribute("lv-ignore") && !island) return;
+    const server = from.lvServerAttrs; // a script's root: what the server last sent
+    if (from.hasAttribute("lv-ignore") && !island && !server) return;
     const props = from.getAttribute("data-lv-props");
-    for (const a of Array.from(from.attributes)) if (!to.hasAttribute(a.name)) from.removeAttribute(a.name);
-    for (const a of to.attributes) if (from.getAttribute(a.name) !== a.value) from.setAttribute(a.name, a.value);
-    // An island owns its children: it hears new props, nothing more.
+    if (server) {
+      // Only what the server changes: a script's own attributes stay.
+      for (const [name] of server) if (!to.hasAttribute(name)) from.removeAttribute(name);
+      for (const a of to.attributes) if (server.get(a.name) !== a.value) from.setAttribute(a.name, a.value);
+      from.lvServerAttrs = new Map([...to.attributes].map((a) => [a.name, a.value]));
+    } else {
+      for (const a of Array.from(from.attributes)) if (!to.hasAttribute(a.name)) from.removeAttribute(a.name);
+      for (const a of to.attributes) if (from.getAttribute(a.name) !== a.value) from.setAttribute(a.name, a.value);
+    }
+    // An island owns its children: it hears new props, nothing more. So
+    // does a script's root marked lv-ignore.
     if (from.hasAttribute("lv-ignore")) {
       if (island && island.update && from.getAttribute("data-lv-props") !== props) island.update(islandProps(root, from));
       return;

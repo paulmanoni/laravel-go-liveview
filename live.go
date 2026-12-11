@@ -108,6 +108,9 @@ type Engine struct {
 	handlers map[string][]handlerUse // file -> the @event handlers it names
 
 	statics staticTable // every frame's statics, once per process
+
+	scriptsMu sync.Mutex
+	scripts   *scriptBundle // the component scripts, served under Prefix
 }
 
 type pendingSession struct {
@@ -139,17 +142,35 @@ func New(cfg Config) (*Engine, error) {
 }
 
 func (e *Engine) parse() (*template.Template, error) {
-	t, handlers, err := loadTemplates(e.cfg.Templates, !e.cfg.NoTracking, e.cfg.Funcs)
-	if err == nil && e.handlers == nil {
+	t, handlers, scripts, err := loadTemplates(e.cfg.Templates, !e.cfg.NoTracking, e.cfg.Funcs)
+	if err != nil {
+		return nil, err
+	}
+	if e.handlers == nil {
 		e.handlers = handlers
 	}
-	return t, err
+	b, err := bundleScripts(e.cfg.Prefix, e.cfg.Templates, scripts)
+	if err != nil {
+		return nil, fmt.Errorf("live: %w", err)
+	}
+	e.scriptsMu.Lock()
+	e.scripts = b
+	e.scriptsMu.Unlock()
+	return t, nil
+}
+
+// bundle is the component scripts as the templates last loaded them.
+func (e *Engine) bundle() *scriptBundle {
+	e.scriptsMu.Lock()
+	defer e.scriptsMu.Unlock()
+	return e.scripts
 }
 
 var builtinFuncs = template.FuncMap{
 	"json":     func(v any) (template.JS, error) { return jsonJS(v) },
 	"island":   island,
 	"lvIsland": islandOpen,
+	"lvProps":  setupProps,
 	"bind":     func(field string, v any) Bound { return Bound{Field: field, Value: v} },
 	"list":     func(v ...any) []any { return v },
 	"event":    func(name string) Handler { return Handler{Name: name} },
@@ -241,7 +262,7 @@ func (e *Engine) writeDocument(w http.ResponseWriter, page any, content string) 
 	data := LayoutData{
 		Title:   titleOf(page),
 		Content: template.HTML(content),
-		Script:  template.HTML(`<script defer src="` + template.HTMLEscapeString(e.cfg.Prefix) + `/live.js"></script>`),
+		Script:  e.bundle().scriptTag(e.cfg.Prefix) + template.HTML(`<script defer src="`+template.HTMLEscapeString(e.cfg.Prefix)+`/live.js"></script>`),
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	if e.cfg.Layout == "" {
