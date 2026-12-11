@@ -1,116 +1,152 @@
 # laravel-go-liveview
 
-Live pages for Go: a Go struct plus an `html/template`. Exported fields are
-state, exported methods are events. The server renders, the browser joins
-over a websocket, and each event sends back only what changed.
+Live, server-rendered pages for Go, in the style of Phoenix LiveView.
+
+A page is a Go struct and an `html/template`. Its exported fields are its
+state, and its exported methods handle events. The server renders the
+page, the browser connects over a websocket, and after each event the
+server sends only what changed. You don't need a JavaScript build step.
 
 ```go
 type Counter struct{ Count int }
 
-func (c *Counter) Add(ctx context.Context, n int) error { c.Count += n; return nil }
+func (c *Counter) Add(ctx context.Context, n int) error {
+	c.Count += n
+	return nil
+}
 ```
 
 ```html
-{{define "counter"}}
+<!-- views/counter.html -->
 <h1>Count: {{.Count}}</h1>
-<button lv-click="Add" lv-value-n="1">+1</button>
-{{end}}
+<button @click="Add(1)">+1</button>
 ```
 
 ```go
-lv, _ := live.New(live.Config{Templates: os.DirFS("views")})
+lv, err := live.New(live.Config{Templates: os.DirFS("views")})
+if err != nil {
+	log.Fatal(err)
+}
+mux := http.NewServeMux()
 mux.Handle("/", lv.Page(func() any { return &Counter{} }))
-mux.Handle("/_live/", lv.Runtime())
+mux.Handle("/_live/", lv.Runtime()) // the client script and the websocket
+http.ListenAndServe(":8080", mux)
 ```
 
-Run the example:
+> Status: early (v0.1). Sessions are held in memory on one server.
+
+## Contents
+
+- [Install](#install)
+- [How it works](#how-it-works)
+- [Events](#events)
+- [Components](#components)
+- [Live components](#live-components)
+- [Streams](#streams)
+- [Islands (Vue, React)](#islands)
+- [In a go.laravel.com app](#in-a-golaravelcom-app)
+- [The `live` command](#the-live-command)
+- [Editor support](#editor-support-vs-code)
+- [Reference](#reference)
+
+## Install
 
 ```sh
-go run ./examples/counter
+go get github.com/paulmanoni/laravel-go-liveview
 ```
 
-`go run ./examples/table` shows a live 1,000-row table.
+Try the examples from a clone of this repository:
 
-## In a go.laravel.com app
+| Command | Shows |
+|---|---|
+| `go run ./examples/counter` | events, components, slots |
+| `go run ./examples/table` | a live 1,000-row table |
+| `go run ./examples/cart` | live components that keep their own state |
+| `go run ./examples/feed` | a `live.Stream` |
+| `go run ./examples/islands` | a Vue island |
+| `go run ./examples/search` | inputs bound to fields with `bind:` |
 
-```shell
-go get github.com/paulmanoni/laravel-go-liveview/laravel
+## How it works
+
+1. **First request.** The page renders to plain HTML, so it works and can
+   be indexed before any JavaScript runs.
+2. **Connect.** The client script opens a websocket and joins the page's
+   session, which holds your struct.
+3. **Event.** `@click="Add(1)"` sends the event. The server calls
+   `Add(ctx, 1)`, renders again and sends only the values that changed.
+   The browser patches the DOM in place.
+
+Lifecycle methods are optional, and each may leave out any argument and
+the error:
+
+```go
+func (c *Counter) Mount(ctx context.Context, r *http.Request) error // before the first render
+func (c *Counter) Title() string                                     // the page's <title>
+func (c *Counter) Template() string                                  // template name; default "counter"
+```
+
+A method that has a built-in name but the wrong signature is an error at
+startup, so it can't silently never run.
+
+To show an error to the visitor, return `live.Errorf("…")`. Other errors
+show a generic message, or the full text with `Config.Dev`.
+
+## Events
+
+```html
+<button @click="Add(1)">+1</button>
+<button @click="Delete(.ID)">Delete</button>          <!-- inside {{range}} -->
+<form @submit="Save">…</form>                          <!-- sends the form's fields -->
+<input name="q" @input.debounce.300ms="Search">        <!-- sends the field's value -->
+<input name="title" @keydown.enter="Add">
+<button @click="js.toggle('#menu')">Menu</button>      <!-- no round trip -->
 ```
 
 ```go
-// bootstrap/app.go
-laravel.Options{
-    Packages: []laravel.Package{livelaravel.New()}, // templates in resources/views/live
+func (p *Page) Delete(ctx context.Context, id int) error           { … }
+func (p *Page) Save(ctx context.Context, f struct{ Title string }) error { … }
+```
+
+- A handler is an exported method `func(ctx context.Context, args...) error`.
+- `Handler(args)` passes arguments by position. Each argument is a
+  template expression, evaluated when the page renders (`.ID`, `1`,
+  `'text'`).
+- Without `(…)`, a form sends its fields and an input sends its value.
+  They bind to a struct argument by field name, or by a `live:"key"` tag.
+- A missing handler or a wrong argument count fails when the page is
+  registered, with the file, the line and a did-you-mean.
+
+To bind an input to a field in both directions, use `bind:`. The field
+needs the `live:"client"` tag, because it marks the field as writable
+from the browser:
+
+```html
+<input bind:value.debounce.150ms="Query">
+<input type="checkbox" bind:checked="ActiveOnly">
+```
+
+```go
+type Search struct {
+	Query      string `live:"client"`
+	ActiveOnly bool   `live:"client"`
 }
-
-// routes/web.go
-livelaravel.Live("/counter", &live.Counter{})
 ```
 
-A page and its components live side by side in `resources/views/live/`,
-each `.html` next to its `.go` struct:
-
-```text
-resources/views/live/
-  counter.go    type Counter struct{ Count int }        (a page)
-  counter.html  <h1>{{.Count}}</h1> <x-data title="Hi" />
-  data.go       type Data struct{ live.Component; Title string }
-  data.html     <p>{{.Title}}</p>
-```
-
-```shell
-laravel live:dev
-```
-
-- `laravel live:dev` is `laravel dev` with every component registered
-  through a build overlay: no `live.Register` lines, no generated files,
-  no extra install. It also rebuilds when a `.go` file under
-  `resources/` changes, which `laravel dev` alone leaves to Vite.
-- `Live` routes at the top of the web routes. Inside `route.Prefix` or
-  `route.Group`, use `route.Get("/orders/{order}", livelaravel.Page(&OrderShow{}))`.
-- Pages are the framework's routes (`.Name`, `.Middleware`,
-  `route:list`), and pages and events run through the web middleware.
-  `livelaravel.Request(ctx)` is the framework request (session, user). A
-  page's socket joins only from the browser session, and signed-in user,
-  that rendered it.
-- `APP_DEBUG` turns on template reloading and full error text. An error
-  is printed by both the server and the queue worker, since `laravel dev`
-  runs your app twice.
-- `go run ./laravel/example serve` runs the example (with an `APP_KEY`;
-  open `http://localhost:8000`).
-
-## Editor support (VS Code)
-
-Completion of `<x-…>` tags and their props, `@click` and the other
-events, the handler names in `@click="…"`, and the fields in `{{.Clicks}}`
-(inside `{{range}}`, the element's); hover with the Go field or
-method and its doc; go-to-definition from a tag, prop or handler to its
-Go code; a ghost `ctx` in `Add(ctx, 1)` for the context passed for you;
-and the load-time errors (unknown component, handler or field, missing
-required prop, a handler without `ctx`) as you type.
-
-```shell
-go install github.com/paulmanoni/laravel-go-liveview/cmd/live@latest
-cd editors/vscode && npm install
-```
-
-Then in VS Code run **Developer: Install Extension from Location…** and
-pick `editors/vscode`. The extension starts `live lsp`, which reads the
-components from your module's Go source, so a new field shows up on
-save. Other editors can run `live lsp` as an HTML language server.
+More options are in [Reference → Events](#events-1).
 
 ## Components
 
-A component is a Go struct and a template. Its fields are its props.
+A component is a Go struct plus a template with the same name. Its
+exported fields are its props.
 
 ```go
 type Button struct {
-	live.Component                    // live.LiveComponent once it keeps state
+	live.Component
 	Variant  string `default:"secondary"`
 	Children live.Node
 }
 
-var _ = live.Register[Button]()
+var _ = live.Register[Button]() // optional with the live command
 ```
 
 ```html
@@ -125,43 +161,32 @@ var _ = live.Register[Button]()
 </x-card>
 ```
 
-- With the `live` command, the `Register` line is optional: it finds every
-  struct embedding `live.Component` and registers it through a build
-  overlay, without writing into your project. Use it in place of `go`:
-  `live dev`, `live build`, `live test ./...`.
-- `Button` is `<x-button>` (`CartItem` is `<x-cart-item>`), and its
-  template is `button.html`, in any folder (beside the struct, or under
-  `components/`). Other top-level templates are pages.
-- Props are exported fields, in kebab case (`MaxLen` is `max-len`).
-  `default:"…"` sets a default, `live:",required"` makes one required, and
-  an `Init()` method runs before props are set.
-- A plain attribute is a string converted to the field's type
-  (`id="row-{{.ID}}"` works); a `:` attribute is a template expression in
-  the caller (`:title=".Title"`).
-- `Children live.Node` gets the tag's children; any other `live.Node`
-  field is a named slot (`Footer` is `<x-slot:footer>`). An empty Node is
-  false in `{{if}}`. Slots render with the caller's dot.
-- Other attributes fall through to the template's root element: `class` is
-  appended, the rest replace. With several root elements, mark one with
-  `attrs`. An attribute the root element can't take is an error, unless
-  the struct has a `live.Attrs` field to collect them. `on*` attributes
-  never fall through.
-- Unknown components, props and slots, bad static values and missing
-  required props fail at load, with the file, line and a did-you-mean.
-- A page file without `{{define}}` is the template of the page it is
-  named after (`counter.html` is `Counter`'s).
+- `Button` is `<x-button>`, and `CartItem` is `<x-cart-item>`. The template
+  is `button.html`, in any folder.
+- Props are kebab case, so `MaxLen` is `max-len`. A plain attribute is a
+  string converted to the field's type (`id="row-{{.ID}}"`). A `:`
+  attribute is a template expression in the caller (`:title=".Title"`).
+- `Children live.Node` receives the tag's children. Any other `live.Node`
+  field is a named slot (`Footer` is `<x-slot:footer>`).
+- Other attributes, such as `class` or `@click`, fall through to the
+  component's root element.
+- Mistakes fail when templates load, with the file, the line and a
+  did-you-mean. That covers unknown components, props and slots, and
+  missing required props.
 
-### Live components
+More options are in [Reference → Components](#components-1).
 
-A component that embeds `live.LiveComponent` keeps its state in the
-session and handles its own events. An event re-renders that component
-alone.
+## Live components
+
+Embed `live.LiveComponent` instead, and the component keeps its own state
+in the session and handles its own events. An event in it re-renders that
+component alone.
 
 ```go
 type CartItem struct {
 	live.LiveComponent
-	Item Product `live:",required"` // a prop: set by the parent
-	Qty  int                        // not passed: the instance's own state
+	Item Product `live:",required"` // a prop, set by the parent
+	Qty  int                        // not passed in: the instance's own state
 }
 
 func (c *CartItem) Mount(ctx context.Context) error { c.Qty = 1; return nil }
@@ -169,7 +194,7 @@ func (c *CartItem) Inc(ctx context.Context) error   { c.Qty++; return nil }
 ```
 
 ```html
-<!-- cart_item.html, beside the CartItem struct -->
+<!-- cart_item.html -->
 <div class="line">{{.Item.Name}} × {{.Qty}} <button @click="Inc">+</button></div>
 ```
 
@@ -177,103 +202,45 @@ func (c *CartItem) Inc(ctx context.Context) error   { c.Qty++; return nil }
 {{range .Items}}<x-cart-item key="{{.ID}}" :item="." />{{end}}
 ```
 
-- `@click="Inc"` in its template calls `CartItem.Inc` on that instance.
-  Handlers are checked against the struct when templates load.
 - `Mount(ctx)` runs once, before the first render. `Update(ctx)` runs when
   the parent passes props that differ from last time.
-- An instance is found again by its place in the page. Inside `{{range}}`
-  it needs a `key` (a load-time error says so). When its key or place
-  disappears, the instance is dropped.
-- `live.Emit(ctx, "removed", c.Item.ID)` in its handler tells the parent:
-  `<x-cart-item @removed="Remove">` runs the parent's
-  `Remove(ctx, id int)` with the emitted values. An event the parent
-  doesn't handle is ignored.
-- Its template is one element. DOM events on its tag (`@click`) are
-  refused: they belong inside its template. Events in slot content still
-  go to the caller.
-- `go run ./examples/cart` shows it.
-
-## The live command
-
-```shell
-go install github.com/paulmanoni/laravel-go-liveview/cmd/live@latest
-live dev
-```
-
-- `live dev` runs `laravel dev` in a go.laravel.com app (the package's
-  `laravel live:dev` does the same), with the overlay
-  in `GOFLAGS` so every rebuild sees it, or builds and restarts your
-  app on save otherwise.
-- `live build`, `run`, `test`, `vet`, `install` and `list` run the same go
-  command with `-overlay`. `live overlay` prints the overlay file, for
-  `GOFLAGS=-overlay=$(live overlay)` in scripts and CI.
-- The overlay is one small directory per project in the user cache
-  directory. Files are rewritten only when a registration changes, so the
-  go build cache doesn't grow; `live dev`'s binary is overwritten in place;
-  overlays of deleted projects are removed. `live clean` removes this
-  project's.
-
-## Events
-
-```html
-<button @click="Add(1)">+1</button>
-<button @click="Delete(.ID)">Delete</button>          <!-- inside {{range}} -->
-<form @submit="Save">…</form>                          <!-- the form's fields -->
-<input name="q" @input.debounce.300ms="Search">        <!-- the field's value -->
-<input name="title" @keydown.enter="Add">
-<button @click="js.toggle('#menu')">Menu</button>      <!-- no round trip -->
-```
-
-- `Handler(args)` passes arguments by position; each is a template
-  expression evaluated at render (`.ID`, `1`, `'text'`). Without `(…)`, a
-  form sends its fields and a field sends its value, bound to a struct
-  argument by name (or `live:"key"` tag).
-- A handler is an exported method `func(ctx context.Context, args...) error`.
-  A missing handler or a wrong argument count fails when the page is
-  registered, with the file, line and a did-you-mean.
-- Modifiers: `prevent`, `stop`, `self`, `once`, `debounce.300ms`,
-  `throttle.300ms`, and keys (`enter`, `escape`, `space`, `tab`, arrows,
-  `delete`, `backspace`, single letters).
-- Events: `click`, `dblclick`, `submit`, `change`, `input`, `keydown`,
-  `keyup`, `focus`, `blur`, `mouseenter`, `mouseleave`. `lv:click` is an
-  alias of `@click`.
-- Client commands: `js.show`, `js.hide`, `js.toggle`, `js.focus` (a
-  selector), `js.addClass` / `js.removeClass` (selector, class),
-  `js.dispatch` (selector, event), `js.navigate` (url). Several, then a
-  handler: `@click="js.hide('#menu'); Save"`.
-- While an event is in flight its element has `aria-busy="true"` and the
-  `lv-busy` class.
-- `live.Push(ctx, live.Command{...})` runs the same commands from a handler.
-- On `<x-…>` tags, events fall through to the component's root element.
+- Inside `{{range}}` each instance needs a `key`. An instance whose key or
+  place disappears is dropped.
+- `live.Emit(ctx, "removed", c.Item.ID)` tells the parent:
+  `<x-cart-item @removed="Remove">` calls the parent's `Remove(ctx, id int)`.
 
 ## Streams
 
-A feed, a chat or a log grows without bound. Make it a `live.Stream`:
-the browser keeps the items, the session drops them once sent.
+A feed, a chat or a log can grow without bound. Make it a `live.Stream`:
+the browser keeps the items, and the session drops them once they're sent.
 
 ```go
 type Feed struct{ Posts live.Stream[Post] }
 
-func (f *Feed) Mount()                                 { f.Posts.Append(latest()...) }
-func (f *Feed) Remove(ctx context.Context, id int) error { f.Posts.Delete(fmt.Sprint("post-", id)); return nil }
+func (f *Feed) Mount() { f.Posts.Append(latest()...) }
+
+func (f *Feed) Remove(ctx context.Context, id int) error {
+	f.Posts.Delete(fmt.Sprint("post-", id))
+	return nil
+}
 ```
 
 ```html
 <ul>{{range stream .Posts}}<li id="post-{{.ID}}">{{.Text}}</li>{{end}}</ul>
 ```
 
-`go run ./examples/feed` runs it.
-
-- Each item needs an `id` on its first element. `Delete` takes that id;
-  appending an item whose id the browser holds replaces it in place.
-- `Append`, `Prepend`, `Delete(id)`, `Reset(items...)` and `Limit(n)`
-  (the browser keeps at most n, dropping from the far end).
-- After a reconnect the browser keeps what it has.
+- Each item needs an `id` on its first element. `Delete` takes that id.
+  Appending an item whose id the browser already holds replaces it in place.
+- The methods are `Append`, `Prepend`, `Delete(id)`, `Reset(items...)` and
+  `Limit(n)`. With a limit, the browser keeps at most n items and drops
+  them from the far end.
+- After a reconnect, the browser keeps the items it has.
 
 ## Islands
 
-An island is a client component (Vue, or any JavaScript) inside a live
-page. It renders in the browser; the server sends its props.
+An island is a client component, written in Vue, React or plain
+JavaScript, inside a live page. It renders in the browser, and the server
+sends it props.
 
 ```html
 <island:week :days=".Days" bind:picked="Picked" @book="Book" />
@@ -286,51 +253,190 @@ page. It renders in the browser; the server sends its props.
 ```
 
 - `<island:week>` mounts the island registered as `Week`. `:days` is a
-  template expression, a plain attribute a string.
-- `bind:picked="Picked"` lets the island write the field back; the field
+  template expression, and a plain attribute is a string.
+- `bind:picked="Picked"` lets the island write the field back. The field
   needs the `live:"client"` tag.
-- `@book="Book"` gives the island an `onBook` function that sends the
+- `@book="Book"` gives the island an `onBook` function, which sends the
   event with whatever the island passes.
 - Props update in place when the server renders them differently.
-  `go run ./examples/islands` shows it with Vue.
+
+With React or plain JavaScript, register a function that mounts the
+island and returns how to update and remove it:
+
+```js
+Live.island("Stars", (el, props, live) => {
+  // render into el; live.set("stars", n) writes a bound field
+  return { update(props) { /* render again */ }, destroy() { /* clean up */ } };
+});
+```
+
+## In a go.laravel.com app
+
+```sh
+go get github.com/paulmanoni/laravel-go-liveview/laravel
+```
+
+```go
+// bootstrap/app.go
+laravel.Options{
+	Packages: []laravel.Package{livelaravel.New()}, // templates in resources/views/live
+}
+
+// routes/web.go
+livelaravel.Live("/counter", &live.Counter{})
+```
+
+Each page and component sits in `resources/views/live/`, with its `.html`
+next to its `.go` struct:
+
+```text
+resources/views/live/
+  counter.go    type Counter struct{ Count int }        (a page)
+  counter.html  <h1>{{.Count}}</h1> <x-data title="Hi" />
+  data.go       type Data struct{ live.Component; Title string }
+  data.html     <p>{{.Title}}</p>
+```
+
+```sh
+laravel live:dev
+```
+
+- `laravel live:dev` is `laravel dev` with every component registered for
+  you. There are no `live.Register` lines and no generated files. It also
+  rebuilds when a `.go` file under `resources/` changes, and Ctrl+C stops
+  both the dev server and your app.
+- Pages are ordinary framework routes, so `.Name`, `.Middleware` and
+  `route:list` work, and pages and events run through the web middleware.
+  Inside `route.Prefix` or `route.Group`, use
+  `route.Get("/orders/{order}", livelaravel.Page(&OrderShow{}))`.
+- `livelaravel.Request(ctx)` returns the framework request, with its
+  session and user. A page's socket only joins from the browser session,
+  and signed-in user, that rendered it.
+- `APP_DEBUG` turns on template reloading and full error text.
+- `go run ./laravel/example serve` runs the example. It needs an `APP_KEY`;
+  then open `http://localhost:8000`.
+
+## The live command
+
+```sh
+go install github.com/paulmanoni/laravel-go-liveview/cmd/live@latest
+live dev
+```
+
+`live` wraps the go command and registers every component through a build
+overlay, so the `live.Register` lines are optional. Nothing is written
+into your project.
+
+- `live dev` runs `laravel dev` in a go.laravel.com app. In any other
+  project it builds your app and restarts it on save.
+- `live build`, `run`, `test`, `vet`, `install` and `list` run the same go
+  command with the overlay.
+- `live overlay` prints the overlay file, for
+  `GOFLAGS=-overlay=$(live overlay)` in scripts and CI.
+- `live clean` removes this project's overlay.
+
+## Editor support (VS Code)
+
+```sh
+go install github.com/paulmanoni/laravel-go-liveview/cmd/live@latest
+cd editors/vscode && npm install
+```
+
+In VS Code, run **Developer: Install Extension from Location…** and pick
+`editors/vscode`. The extension gives you:
+
+- completion for `<x-…>` tags and their props, events, handler names and
+  `{{.Fields}}`;
+- hover and go-to-definition, from the template to the Go code;
+- the load-time errors as you type.
+
+Other editors can run `live lsp` as an HTML language server.
 
 ## Reference
 
-- `Mount(ctx, *http.Request) error` loads state before the first render.
-  It, and a component's `Init`, `Mount` and `Update(ctx) error`, may leave
-  out any argument and the error: `Mount()` works. A built-in method that
-  fits none of its forms is an error at startup, not a method that never
-  runs.
-- `Template() string` names the template; default is the lower-cased type name.
-- `Title() string` sets the default layout's `<title>`.
-- `live.Errorf` returns an error whose text the visitor sees; other errors
-  show a generic message (full text with `Config.Dev`).
-- **Patches.** Templates render to trees: the static markup, sent once
-  per connection, and the dynamic values. After an event the server sends
-  only the values that changed. Loops send keep, skip, move and new-item
-  steps; long strings are sent once and then referred to by id, or patched
-  by tokens when they change a little. A one-cell change in a 1,000-row
-  table is a 70-byte frame. Each live component has its own tree, so an
-  event in one re-sends nothing of the others.
-- Give list items an `id` (or `key`) on their first element: a reordered
-  list then moves its items instead of re-sending them.
-- The server keeps no rendered HTML: what the browser holds is kept as
-  hashes, and the static markup once per process. A joined 1,000-row table
-  costs about 140 KB per tab, the rows' own 44 KB included.
-- **Skipped parts.** Each `if`, `with` and `range` of a template, and each
-  item of a range, is skipped on an event when the fields it reads are
-  the same as when the browser got it. Changing one row of a 1,000-row
-  table runs that row only. A part that calls a method, a template or a
-  function of yours always runs. Tests (and `LIVE_VERIFY=1`) render in
-  full after each event and fail if a skip was wrong; `Config.NoTracking`
-  turns skipping off.
-- The browser morphs only the components whose trees changed. Don't change
-  the DOM inside a live page from other JavaScript, except under an
+### Config
+
+| Field | Default | Meaning |
+|---|---|---|
+| `Templates` | required | an `fs.FS`; every `*.html` file is parsed |
+| `Funcs` | none | extra template functions |
+| `Layout` | a minimal document | the template that wraps a page on its first render; it gets `.Title`, `.Content` and `.Script` |
+| `Prefix` | `/_live` | where `Runtime()` is mounted |
+| `SessionTTL` | 1 minute | how long a session waits for its browser to join, or to rejoin |
+| `ErrorText` | `PublicError` text, else a generic message | the text a visitor sees for a failed event |
+| `Dev` | false | re-parses templates on every render and shows full errors |
+| `Owner` | none | ties a page's socket to whoever rendered it (the Laravel package sets it to the session and user) |
+| `NoTracking` | false | turns off skipping unchanged parts (see Performance) |
+
+### Events
+
+- Modifiers: `prevent`, `stop`, `self`, `once`, `debounce.300ms`,
+  `throttle.300ms`, and keys (`enter`, `escape`, `space`, `tab`, arrows,
+  `delete`, `backspace`, single letters).
+- Events: `click`, `dblclick`, `submit`, `change`, `input`, `keydown`,
+  `keyup`, `focus`, `blur`, `mouseenter`, `mouseleave`. `lv:click` is an
+  alias of `@click`.
+- Client commands: `js.show`, `js.hide`, `js.toggle`, `js.focus` (each
+  takes a selector), `js.addClass` / `js.removeClass` (a selector and a
+  class), `js.dispatch` (a selector and an event), `js.navigate` (a URL).
+  You can chain several, then a handler:
+  `@click="js.hide('#menu'); Save"`.
+- `live.Push(ctx, live.Command{...})` runs the same commands from a handler.
+- While an event is in flight, its element has `aria-busy="true"` and the
+  `lv-busy` class.
+
+### Components
+
+- `default:"…"` sets a prop's default, and `live:",required"` makes it
+  required. An `Init()` method runs before props are set.
+- An empty `live.Node` is false in `{{if}}`. Slots render with the
+  caller's dot.
+- Fallthrough: `class` is appended to the root element's, and other
+  attributes replace. With several root elements, mark one with `attrs`.
+  An attribute the root element can't take is an error, unless the struct
+  has a `live.Attrs` field to collect it. `on*` attributes never fall
+  through.
+- A page file without `{{define}}` is the template of the page it's named
+  after, so `counter.html` belongs to `Counter`. Other top-level templates
+  are pages too.
+- A live component's template is one element. DOM events on its tag
+  (`@click`) are refused, because they belong inside its template. Events
+  in slot content still go to the caller.
+- An event that a parent doesn't handle with `@name` is ignored.
+
+### Performance
+
+These are measured on a 1,000-row table where one cell changes.
+
+| | |
+|---|---|
+| Bytes sent | about 70 |
+| Server time per event | 1.7 ms |
+| Memory per open tab | about 140 KB, of which 44 KB is the rows' own data |
+
+- **Patches.** Templates render to trees. The static markup is sent once
+  per connection, then only the values that changed. Loops send keep,
+  skip, move and new-item steps. Long strings are sent once and then
+  referred to by id, or patched by tokens when they change a little. Each
+  live component has its own tree, so an event in one sends nothing for
+  the others.
+- **Keys.** Give list items an `id` (or `key`) on their first element. A
+  reordered list then moves its items instead of sending them again.
+- **Memory.** The server keeps no rendered HTML. What the browser holds is
+  kept as hashes, and the static markup is kept once per process.
+- **Skipped parts.** Each `if`, `with` and `range`, and each item of a
+  range, is skipped on an event when the fields it reads haven't changed.
+  A part that calls a method, a template or one of your functions always
+  runs. Tests, and runs with `LIVE_VERIFY=1`, render in full after each
+  event and fail if a skip was wrong. `Config.NoTracking` turns skipping
+  off.
+
+### Browser and reconnects
+
+- The browser morphs only the components whose trees changed. Don't
+  change the DOM inside a live page from other JavaScript, except under an
   element marked `lv-ignore`.
-- **Reconnects.** When the socket drops, the client joins again with
-  backoff; the server keeps the session for `Config.SessionTTL` and sends
-  every tree as it now is. Events made while offline are sent after it
-  rejoins. If the session is gone (a restart), the page reloads.
-- `Config.Owner` ties a page's socket to whoever rendered it (the Laravel
-  package sets it to the session and user).
-- Status: early. Sessions are held in memory on one node.
+- When the socket drops, the client joins again with backoff. The server
+  keeps the session for `Config.SessionTTL` and sends every tree as it now
+  is. Events made while offline are sent after the client rejoins. If the
+  session is gone, after a server restart for example, the page reloads.
