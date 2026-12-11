@@ -106,3 +106,35 @@ func isDir(p string) bool {
 	st, err := os.Stat(p)
 	return err == nil && st.IsDir()
 }
+
+// importTarget is the file an import under off names: the template (or
+// script) its path resolves to, from the import's name or path.
+func (s *lsp) importTarget(uri, text string, off int) string {
+	for _, im := range importsOf(text) {
+		if off < im.at || off > im.to {
+			continue
+		}
+		file := uriPath(uri)
+		var p string
+		switch {
+		case strings.HasPrefix(im.spec, "@/"):
+			p = filepath.Join(templatesRoot(s.root, file), filepath.FromSlash(im.spec[2:]))
+		case strings.HasPrefix(im.spec, "./"), strings.HasPrefix(im.spec, "../"):
+			p = filepath.Join(filepath.Dir(file), filepath.FromSlash(im.spec))
+		default:
+			return ""
+		}
+		if filepath.Ext(p) != "" {
+			if _, err := os.Stat(p); err == nil {
+				return p
+			}
+		}
+		for _, ext := range []string{".html", ".vue", ".tsx", ".jsx", ".ts", ".js"} {
+			if _, err := os.Stat(p + ext); err == nil {
+				return p + ext
+			}
+		}
+		return ""
+	}
+	return ""
+}

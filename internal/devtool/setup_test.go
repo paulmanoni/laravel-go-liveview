@@ -89,6 +89,7 @@ func TestSetupInTheEditor(t *testing.T) {
 	if !strings.Contains(string(res), `"label":"Pick"`) {
 		t.Errorf("push completion: %s", res)
 	}
+
 	c.call("shutdown", nil, nil)
 	c.notify("exit", nil)
 }
@@ -152,6 +153,20 @@ func TestImportPathCompletion(t *testing.T) {
 	}
 	if got := at(5, 36); !strings.Contains(got, `"label":"table"`) || !strings.Contains(got, `"character":35`) {
 		t.Errorf("@/components/data/t: %s", got)
+	}
+
+	// Clicking an import's name or path opens the file it names.
+	vuri := pathURI(filepath.Join(dir, "page.html"))
+	vtext := "<Table></Table>\n<script setup>\n  import Table from \"@/components/data/table\"\n  import Chart from \"./chart.vue\"\n</script>\n"
+	c.notify("textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": vuri, "languageId": "html", "version": 1, "text": vtext}})
+	def := func(line, ch int) string {
+		return string(c.call("textDocument/definition", map[string]any{"textDocument": map[string]any{"uri": vuri}, "position": position{line, ch}}, nil))
+	}
+	if got := def(2, 10); !strings.Contains(got, "components/data/table.html") {
+		t.Errorf("definition of an import's name: %s", got)
+	}
+	if got := def(3, 25); !strings.Contains(got, "chart.vue") {
+		t.Errorf("definition of an import's path: %s", got)
 	}
 	c.call("shutdown", nil, nil)
 	c.notify("exit", nil)
