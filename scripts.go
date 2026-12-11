@@ -67,7 +67,7 @@ func extractScripts(file, tag, src string, r *importResolver) (string, *componen
 	for i := 0; i < len(src); i++ {
 		switch {
 		case strings.HasPrefix(src[i:], "{{"):
-			if k := strings.Index(src[i:], "}}"); k >= 0 {
+			if k := actionClose(src[i:]); k >= 0 {
 				i += k + 1
 			}
 			continue

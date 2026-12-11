@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"text/template/parse"
 )
 
 // Components are Go structs with a template each, used as tags by the
@@ -190,7 +191,7 @@ func loadTemplates(fsys fs.FS, tracking, vite bool, funcs ...template.FuncMap) (
 		if structs[dir] == nil {
 			structs[dir] = goStructs(fsys, dir)
 		}
-		if st := structs[dir]; len(st) > 0 && !st[strings.ReplaceAll(pageName(p), "_", "")] && !strings.Contains(string(src), "{{define") {
+		if st := structs[dir]; len(st) > 0 && !st[strings.ReplaceAll(pageName(p), "_", "")] && !hasDefine(string(src)) {
 			continue
 		}
 		text, _, names, err := extractScripts(p, "", string(src), r)
@@ -211,7 +212,7 @@ func loadTemplates(fsys fs.FS, tracking, vite bool, funcs ...template.FuncMap) (
 			broken[pageName(f.name)] = err
 			return nil
 		}
-		if err := checkPascalTags(f.name, f.src, islands, r); err != nil {
+		if err := checkPascalTags(f.name, maskRawText(maskActions(f.src)), islands, r); err != nil {
 			return nil, nil, nil, nil, fmt.Errorf("live: %w", err)
 		}
 		c := &compiler{file: f.name, comps: files2, pages: pages, islands: islands}
@@ -255,13 +256,20 @@ func loadTemplates(fsys fs.FS, tracking, vite bool, funcs ...template.FuncMap) (
 				`{{define "x-` + f.tag + `:own"}}` + strings.TrimSpace(out) + `{{end}}`
 		case f.tag != "":
 			body = `{{define "x-` + f.tag + `"}}` + strings.TrimSpace(out) + `{{end}}`
-		case strings.Contains(f.src, "{{define"):
+		case hasDefine(f.src):
 			body = out
 		default:
-			body = `{{define "` + strings.TrimSuffix(path.Base(f.name), ".html") + `"}}` + out + `{{end}}`
+			body = `{{define "` + pageName(f.name) + `"}}` + out + `{{end}}`
 		}
 		body += c.slots.String()
-		if _, err := t.New(f.name).Parse(body); err != nil {
+		name := f.name
+		if f.tag == "" && hasDefine(f.src) && !definesOnly(out) {
+			// As html/template parses a file: the text outside its
+			// {{define}}s is the page, named after the file (as a page
+			// that renders a layout and defines its blocks).
+			name = pageName(f.name)
+		}
+		if _, err := t.New(name).Parse(body); err != nil {
 			if err := fail(fmt.Errorf("live: %s: %s", f.name, spellTags(err.Error(), f.names))); err != nil {
 				return nil, nil, nil, nil, err
 			}
@@ -305,6 +313,22 @@ func goStructs(fsys fs.FS, dir string) map[string]bool {
 	return out
 }
 
+// defineAction is a {{define}}, spelled as html/template allows it.
+var defineAction = regexp.MustCompile(`\{\{-?\s*define\s`)
+
+func hasDefine(src string) bool { return defineAction.MatchString(src) }
+
+// definesOnly reports whether src has nothing outside its {{define}}s,
+// as a file of layouts or partials: such a file is no page of its own.
+func definesOnly(src string) bool {
+	tr := parse.New("")
+	tr.Mode = parse.SkipFuncCheck
+	if _, err := tr.Parse(src, "{{", "}}", map[string]*parse.Tree{}); err != nil {
+		return false // parsing it again reports the error
+	}
+	return isBlank(tr.Root)
+}
+
 // pageName is a page's template name: live/counter.html is counter.
 func pageName(p string) string { return strings.TrimSuffix(path.Base(p), ".html") }
 
@@ -318,7 +342,7 @@ func injectRoot(file, src string, sole bool, setup string, props bool) (string, 
 	// An element marked attrs wins, unless the root must be the sole one.
 	for i := 0; i < len(src) && !sole; i++ {
 		if strings.HasPrefix(src[i:], "{{") {
-			if k := strings.Index(src[i:], "}}"); k >= 0 {
+			if k := actionClose(src[i:]); k >= 0 {
 				i += k + 1
 			}
 			continue
@@ -440,7 +464,7 @@ func simpleActions(v string) bool {
 		if i < 0 {
 			return true
 		}
-		j := strings.Index(v[i:], "}}")
+		j := actionClose(v[i:])
 		if j < 0 {
 			return false
 		}
@@ -464,7 +488,7 @@ func stripActions(s string) string {
 			return b.String()
 		}
 		b.WriteString(s[:i])
-		j := strings.Index(s[i:], "}}")
+		j := actionClose(s[i:])
 		if j < 0 {
 			return b.String()
 		}
@@ -525,7 +549,7 @@ func (c *compiler) compileAt(file, src string, offset int) (string, error) {
 	for i := 0; i < len(src); {
 		switch {
 		case strings.HasPrefix(src[i:], "{{"):
-			k := strings.Index(src[i:], "}}")
+			k := actionClose(src[i:])
 			if k < 0 {
 				return "", fmt.Errorf("%s:%d: unclosed action", c.file, line(file, offset+i))
 			}
@@ -880,7 +904,7 @@ func interpolate(v string) string {
 		if i > 0 {
 			parts = append(parts, strconv.Quote(v[:i]))
 		}
-		j := strings.Index(v[i:], "}}")
+		j := actionClose(v[i:])
 		if j < 0 {
 			parts = append(parts, strconv.Quote(v[i:]))
 			break
@@ -932,7 +956,7 @@ func readTag(src string, i int) (*tagToken, error) {
 		k := j
 		for k < len(src) && !isSpace(src[k]) && src[k] != '=' && src[k] != '>' && !strings.HasPrefix(src[k:], "/>") {
 			if strings.HasPrefix(src[k:], "{{") {
-				e := strings.Index(src[k:], "}}")
+				e := actionClose(src[k:])
 				if e < 0 {
 					return nil, fmt.Errorf("<%s>: unclosed action", t.name)
 				}
@@ -952,7 +976,7 @@ func readTag(src string, i int) (*tagToken, error) {
 			k = j + 1
 			for k < len(src) && src[k] != q {
 				if strings.HasPrefix(src[k:], "{{") {
-					if e := strings.Index(src[k:], "}}"); e >= 0 {
+					if e := actionClose(src[k:]); e >= 0 {
 						k += e + 2
 						continue
 					}
@@ -976,7 +1000,7 @@ func findClose(src string, from int, name string) (close, after int, err error) 
 	for i := from; i < len(src); {
 		switch {
 		case strings.HasPrefix(src[i:], "{{"):
-			if k := strings.Index(src[i:], "}}"); k >= 0 {
+			if k := actionClose(src[i:]); k >= 0 {
 				i += k + 2
 				continue
 			}
@@ -1132,4 +1156,74 @@ func isExportedIdent(s string) bool {
 		}
 	}
 	return true
+}
+
+// actionClose is the index of the "}}" that closes the action s starts
+// with ("{{"), or -1: a "}}" inside a quoted string, a raw `string`, a
+// 'c' rune or a /* comment */ doesn't close it.
+func actionClose(s string) int {
+	for i := 2; i < len(s); i++ {
+		switch c := s[i]; {
+		case c == '}' && strings.HasPrefix(s[i:], "}}"):
+			return i
+		case c == '"' || c == '\'':
+			for i++; i < len(s) && s[i] != c && s[i] != '\n'; i++ {
+				if s[i] == '\\' {
+					i++
+				}
+			}
+		case c == '`':
+			if k := strings.IndexByte(s[i+1:], '`'); k >= 0 {
+				i += k + 1
+			} else {
+				return -1
+			}
+		case c == '/' && strings.HasPrefix(s[i:], "/*"):
+			if k := strings.Index(s[i+2:], "*/"); k >= 0 {
+				i += k + 3
+			} else {
+				return -1
+			}
+		}
+	}
+	return -1
+}
+
+// maskActions blanks the actions of src, keeping its newlines, so a
+// <Tag> in a {{/* comment */}} or a {{"string"}} is no tag.
+func maskActions(src string) string {
+	b := []byte(src)
+	for i := 0; i < len(b); i++ {
+		if b[i] == '{' && i+1 < len(b) && b[i+1] == '{' {
+			k := actionClose(src[i:])
+			if k < 0 {
+				return string(b)
+			}
+			for j := i; j < i+k+2; j++ {
+				if b[j] != '\n' {
+					b[j] = ' '
+				}
+			}
+			i += k + 1
+		}
+	}
+	return string(b)
+}
+
+var rawTextElement = regexp.MustCompile(`(?is)<(script|style|textarea)\b[^>]*>.*?</(script|style|textarea)\s*>`)
+
+// maskRawText blanks the insides of <script>, <style> and <textarea>,
+// keeping newlines: "<Thing>" in a script's string is no tag.
+func maskRawText(src string) string {
+	return rawTextElement.ReplaceAllStringFunc(src, func(m string) string {
+		open := strings.IndexByte(m, '>') + 1
+		close := strings.LastIndex(m, "</")
+		b := []byte(m)
+		for j := open; j < close; j++ {
+			if b[j] != '\n' {
+				b[j] = ' '
+			}
+		}
+		return string(b)
+	})
 }
