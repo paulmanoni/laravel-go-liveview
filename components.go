@@ -2,6 +2,7 @@ package live
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"html/template"
 	"io/fs"
@@ -12,6 +13,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"text/template/parse"
 )
 
@@ -32,6 +34,11 @@ import (
 type templateSet struct {
 	t     *template.Template
 	comps map[string]*componentType
+	// ctxFuncs is Config.ContextFuncs; bg its funcs for a render
+	// without a context.
+	ctxFuncs func(context.Context) template.FuncMap
+	bgOnce   sync.Once
+	bg       template.FuncMap
 }
 
 // componentFile is what the compiler knows of a component's template.
@@ -44,18 +51,21 @@ type componentFile struct {
 // (<name>.html anywhere) and pages (the other *.html, in any folder but a
 // components one, named by their base name), compiles component tags
 // and @event attributes, and parses the result.
-func loadTemplates(fsys fs.FS, tracking, vite bool, funcs ...template.FuncMap) (*template.Template, map[string][]handlerUse, []*componentScript, map[string]error, error) {
+func loadTemplates(fsys fs.FS, tracking, vite bool, fo funcOptions) (*template.Template, map[string][]handlerUse, []*componentScript, map[string]error, error) {
 	handlers := map[string][]handlerUse{}
 	// A page that doesn't load and imports nothing is kept out, with its
 	// error: the folder may hold another package's views. Using it as a
 	// page (Engine.Page) reports it.
 	broken := map[string]error{}
 	comps := registered()
-	set := &templateSet{comps: comps}
+	set := &templateSet{comps: comps, ctxFuncs: fo.context}
 	t := template.New("").Funcs(builtinFuncs).Funcs(skipFuncs).Funcs(set.funcs())
-	for _, f := range funcs {
-		t = t.Funcs(f)
+	pure, ctxNames := fo.names()
+	t = t.Funcs(fo.pure)
+	if fo.context != nil {
+		t = t.Funcs(fo.context(context.Background()))
 	}
+	t = t.Funcs(fo.funcs)
 
 	type file struct {
 		name, src, tag string
@@ -284,7 +294,8 @@ func loadTemplates(fsys fs.FS, tracking, vite bool, funcs ...template.FuncMap) (
 			return nil, nil, nil, nil, err
 		}
 	}
-	if err := prepare(t, tracking); err != nil {
+	passContext(t, ctxNames)
+	if err := prepare(t, tracking, pure); err != nil {
 		return nil, nil, nil, nil, fmt.Errorf("live: %w", err)
 	}
 	set.t = t

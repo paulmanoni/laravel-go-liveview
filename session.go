@@ -345,12 +345,16 @@ func (s *Session) drop(path string, seen map[string]bool) {
 // Render returns every instance's whole tree, for a browser that joins
 // (or joins again): what it was sent before is forgotten. The page is
 // rendered again, since the session keeps no rendered trees.
-func (s *Session) Render() Patch {
+func (s *Session) Render() Patch { return s.RenderContext(context.Background()) }
+
+// RenderContext is Render with the request's context, which the
+// templates' Config.ContextFuncs get.
+func (s *Session) RenderContext(ctx context.Context) Patch {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.sh = newShadow(&s.e.statics)
 	clear(s.streams)
-	out, err := s.e.renderPage(context.WithValue(context.Background(), sessionKey{}, s), s, s.page)
+	out, err := s.e.renderPage(context.WithValue(ctx, sessionKey{}, s), s, s.page)
 	if err != nil {
 		return Patch{Error: s.e.errorText(err)}
 	}

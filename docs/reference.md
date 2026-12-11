@@ -412,6 +412,14 @@ laravel live:dev
 - `livelaravel.Request(ctx)` returns the framework request, with its
   session and user. A page's socket only joins from the browser session,
   and signed-in user, that rendered it.
+- Templates have the framework's view helpers, as its own views do:
+  `{{route "orders.show" "order" .ID}}`, `{{url "/about"}}`,
+  `{{csrfField}}`, `{{old "name" .Name}}`, `{{error "name"}}`,
+  `{{if auth}}`, `{{with user}}`, `{{if can (updatePost .)}}`,
+  `{{feature "billing_v2"}}`, `{{.Name | upper}}`, `{{date "Jan 2" .At}}`,
+  `{{forHumans .At}}` and the list helpers. They read the page's request
+  on the first render and the socket's on events. Live's own `json` and
+  `list` stay; `shared` and `head` are left out. Your `Funcs` win.
 - `APP_DEBUG` turns on template reloading and full error text.
 - `go run ./laravel/example serve` runs the example. It needs an `APP_KEY`;
   then open `http://localhost:8000`.
@@ -464,7 +472,9 @@ Other editors can run `live lsp` as an HTML language server.
 | Field | Default | Meaning |
 |---|---|---|
 | `Templates` | required | an `fs.FS`; every `*.html` file is parsed |
-| `Funcs` | none | extra template functions |
+| `Funcs` | none | extra template functions; they win over the two below |
+| `PureFuncs` | none | functions whose result depends on their arguments only: a part calling them is still skipped while its values don't change |
+| `ContextFuncs` | none | `func(ctx) template.FuncMap`: functions that need the render's context (the page's request, or the socket's on events) |
 | `Layout` | the one component embedding `live.Layout`, else a minimal document | the component that wraps a page on its first render (see below) |
 | `Prefix` | `/_live` | where `Runtime()` is mounted |
 | `SessionTTL` | 1 minute | how long a session waits for its browser to join, or to rejoin |

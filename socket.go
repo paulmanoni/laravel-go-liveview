@@ -114,7 +114,7 @@ func (e *Engine) serveSocket(w http.ResponseWriter, r *http.Request) {
 	// A dropped socket can join the session again within SessionTTL,
 	// from the same owner.
 	defer e.pending.Store(s.id, &pendingSession{s: s, owner: e.owner(r), expires: time.Now().Add(e.cfg.SessionTTL)})
-	if err := wsjson.Write(ctx, c, serverMsg{T: "render", Ref: join.Ref, Patch: s.Render()}); err != nil {
+	if err := wsjson.Write(ctx, c, serverMsg{T: "render", Ref: join.Ref, Patch: s.RenderContext(ctx)}); err != nil {
 		return
 	}
 	// What the page loads once its browser is there, such as a slow query.
@@ -132,7 +132,7 @@ func (e *Engine) serveSocket(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if m.T == "resync" {
-			if err := wsjson.Write(ctx, c, serverMsg{T: "render", Ref: m.Ref, Patch: s.Render()}); err != nil {
+			if err := wsjson.Write(ctx, c, serverMsg{T: "render", Ref: m.Ref, Patch: s.RenderContext(ctx)}); err != nil {
 				return
 			}
 			continue

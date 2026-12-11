@@ -23,7 +23,8 @@ type renderPass struct {
 	seen     map[string]bool
 	count    map[string]int
 	owners   []any
-	occ      map[occKey]int // per instance and tracked part, how often it ran
+	occ      map[occKey]int   // per instance and tracked part, how often it ran
+	ctxFns   template.FuncMap // Config.ContextFuncs for ctx, made on first use
 }
 
 // renders maps a template root ($) to its render and live scope.
@@ -80,6 +81,15 @@ func (e *Engine) execute(t *template.Template, r *renderPass, name string, root 
 
 func (s *templateSet) funcs() template.FuncMap {
 	return template.FuncMap{
+		// lvCtx calls a Config.ContextFuncs function with the render's
+		// context (see passContext).
+		"lvCtx": func(root any, name string, args ...any) (any, error) {
+			fn, err := s.ctxFunc(root, name)
+			if err != nil {
+				return nil, err
+			}
+			return callFunc(name, fn, args)
+		},
 		"slotDot": func(root any) ([]any, error) {
 			f, err := frameOf(root)
 			if err != nil {

@@ -50,8 +50,23 @@ type Config struct {
 	// Templates holds the pages' templates; every *.html file is parsed.
 	Templates fs.FS
 
-	// Funcs are added to the templates' function map.
+	// Funcs are added to the templates' function map. A part of a page
+	// that calls one runs on every render (see PureFuncs).
 	Funcs template.FuncMap
+
+	// PureFuncs are added like Funcs, for functions whose result depends
+	// on their arguments only, such as formatting: a part that calls
+	// them is still skipped while its values don't change.
+	PureFuncs template.FuncMap
+
+	// ContextFuncs makes functions that need the render's context, such
+	// as a CSRF token or the signed-in user: a render calls them as
+	// ContextFuncs(ctx) returns them, with the page request's context on
+	// the first render and the socket's on events. Where a template
+	// can't tell its render (a {{template}} called with another dot than
+	// the page's or component's), they get context.Background(). Funcs
+	// win over PureFuncs and ContextFuncs of the same name.
+	ContextFuncs func(ctx context.Context) template.FuncMap
 
 	// Layout names the component that wraps a page on its first render,
 	// like "AppLayout": one embedding live.Layout. Empty uses the one
@@ -162,7 +177,7 @@ func New(cfg Config) (*Engine, error) {
 }
 
 func (e *Engine) parse() (*template.Template, error) {
-	t, handlers, scripts, broken, err := loadTemplates(e.cfg.Templates, !e.cfg.NoTracking, e.cfg.Vite, e.cfg.Funcs)
+	t, handlers, scripts, broken, err := loadTemplates(e.cfg.Templates, !e.cfg.NoTracking, e.cfg.Vite, funcOptions{funcs: e.cfg.Funcs, pure: e.cfg.PureFuncs, context: e.cfg.ContextFuncs})
 	if err != nil {
 		return nil, err
 	}
