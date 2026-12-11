@@ -14,6 +14,7 @@ type action struct {
 	dot    *typeInfo
 	known  bool // dot is a known struct (not a variable or an outside type)
 	open   bool // no }} yet: still being typed
+	inDef  bool // inside a {{define}}: $ is the call's data, not the struct
 }
 
 // actions walks a template's {{…}}, tracking the dot through range,
@@ -21,6 +22,8 @@ type action struct {
 func actions(text string, root *typeInfo, ts map[string]*typeInfo) []action {
 	stack := []dotCtx{{root, root != nil}}
 	var out []action
+	defines := 0 // open {{define}}s, where $ is the call's data too
+	var opens []string
 	for i := 0; i < len(text); {
 		k := strings.Index(text[i:], "{{")
 		if k < 0 {
@@ -38,11 +41,15 @@ func actions(text string, root *typeInfo, ts map[string]*typeInfo) []action {
 		to := at + end
 		i = to + 2
 		top := stack[len(stack)-1]
-		out = append(out, action{at, to, top.dot, top.known, unclosed})
+		out = append(out, action{at, to, top.dot, top.known, unclosed, defines > 0})
 
 		body := strings.TrimSpace(strings.Trim(strings.TrimSpace(text[at:to]), "-"))
 		word, rest, _ := strings.Cut(body, " ")
 		rest = strings.TrimSpace(rest)
+		switch word {
+		case "range", "with", "if", "block", "define":
+			opens = append(opens, word)
+		}
 		switch word {
 		case "range":
 			if _, after, ok := strings.Cut(rest, ":="); ok {
@@ -56,10 +63,18 @@ func actions(text string, root *typeInfo, ts map[string]*typeInfo) []action {
 		case "if", "block":
 			stack = append(stack, top)
 		case "define":
-			stack = append(stack, dotCtx{root, root != nil})
+			// A partial's dot is whatever its {{template}} call passes.
+			stack = append(stack, dotCtx{nil, false})
+			defines++
 		case "end":
 			if len(stack) > 1 {
 				stack = stack[:len(stack)-1]
+			}
+			if n := len(opens); n > 0 {
+				if opens[n-1] == "define" {
+					defines--
+				}
+				opens = opens[:n-1]
 			}
 		}
 	}
@@ -256,6 +271,56 @@ var templateFuncs = []struct{ name, detail, doc string }{
 	{"js", "js x", "x escaped for JavaScript."},
 	{"urlquery", "urlquery x", "x escaped for a URL query."},
 	{"call", "call .Fn a b", "Calls a function value."},
+	{"dict", "dict \"Post\" . \"Compact\" true", "A map of names and values, to pass several to a {{template}}."},
+	{"dump", "dump .X", "X as Go writes it, in a <pre>; only with Config.Dev (APP_DEBUG)."},
+}
+
+// laravelFuncs are the framework's view helpers livelaravel adds.
+var laravelFuncs = []struct{ name, detail, doc string }{
+	{"route", "route \"orders.show\" \"order\" .ID", "The URL of a named route."},
+	{"url", "url \"/about\"", "An absolute URL for a path."},
+	{"config", "config", "The app's config: {{config.App.Name}}."},
+	{"csrfField", "csrfField", "The hidden _token input for a form."},
+	{"csrfToken", "csrfToken", "The CSRF token, for a script's X-CSRF-TOKEN header."},
+	{"methodField", "methodField \"PUT\"", "The hidden _method input."},
+	{"old", "old \"name\" .Name", "The field's old input after a failed validation, else the fallback."},
+	{"error", "error \"name\"", "The field's first validation error."},
+	{"errors", "errors", "Every field's validation errors."},
+	{"selected", "selected \"rating\" $r .Rating", "Whether an option is chosen, by old input or the current value."},
+	{"checked", "checked \"tags\" . .Tags", "Whether a checkbox is checked, by old input or the current value."},
+	{"session", "session \"status\"", "A session value, such as a flash message."},
+	{"user", "user", "The signed-in user, or nil."},
+	{"auth", "auth", "Whether a user is signed in."},
+	{"guest", "guest", "Whether no user is signed in."},
+	{"can", "can (updatePost .)", "Whether the user has the ability (an auth.Ability from a policy)."},
+	{"cannot", "cannot (updatePost .)", "Whether the user lacks the ability."},
+	{"feature", "feature \"new_api\"", "A feature flag's value."},
+	{"head", "head \"Orders\"", "The page's <title> and meta tags."},
+	{"vite", "vite \"resources/js/app.ts\"", "The script and style tags of Vite entries."},
+	{"viteAsset", "viteAsset \"resources/images/logo.png\"", "A built asset's URL."},
+	{"upper", "upper .Name", "Upper case."},
+	{"lower", "lower .Name", "Lower case."},
+	{"title", "title .Name", "Title Case."},
+	{"date", "date \"Jan 2, 15:04\" .At", "A time in a Go layout."},
+	{"forHumans", "forHumans .At", "A relative time: 3 hours ago."},
+	{"compactForHumans", "compactForHumans .At", "A short relative time: 3h."},
+	{"now", "now", "The current time."},
+	{"default", "default \"None\" .Note", "The fallback when the value is empty."},
+	{"round", "round 2 .Average", "A number rounded to places."},
+	{"join", "join \", \" .Tags", "A list joined with a separator."},
+	{"first", "first .Items", "A list's first item."},
+	{"last", "last .Items", "A list's last item."},
+	{"sort", "sort .Items", "A sorted copy of a list."},
+	{"reverse", "reverse .Items", "A reversed copy of a list."},
+	{"unique", "unique .Items", "A list without repeats."},
+	{"pluck", "pluck \"Email\" .Users", "A field of each item."},
+	{"groupBy", "groupBy \"Status\" .Orders", "Items grouped by a field: each group has .Key and .Items."},
+	{"batch", "batch 3 .Items", "A list in chunks of a size."},
+	{"sum", "sum \"Total\" .Orders", "The sum of numbers, or of a field."},
+	{"min", "min .A .B", "The smallest value."},
+	{"max", "max .A .B", "The largest value."},
+	{"seq", "seq 5", "1 to n."},
+	{"merge", "merge .Attrs (dict \"class\" \"btn\")", "Attributes over defaults: class and style append."},
 }
 
 var templateKeywords = []string{"range", "if", "else", "with", "end", "define", "template", "block", "break", "continue"}
@@ -291,7 +356,11 @@ func (s *lsp) funcCompletion(text string, a action, off int, partial string) []m
 				"textEdit": map[string]any{"range": r, "newText": k}})
 		}
 	}
-	for _, f := range templateFuncs {
+	funcs := templateFuncs
+	if s.usesLaravel() {
+		funcs = append(funcs[:len(funcs):len(funcs)], laravelFuncs...)
+	}
+	for _, f := range funcs {
 		items = append(items, map[string]any{"label": f.name, "kind": 3, "detail": f.detail, "documentation": f.doc,
 			"sortText": "3" + f.name, "textEdit": map[string]any{"range": r, "newText": f.name}})
 	}
@@ -438,7 +507,7 @@ func (s *lsp) diagnoseFields(uri, text string) []diag {
 		for _, c := range chains(text, a) {
 			t, known := a.dot, a.known
 			if c.root {
-				t, known = root, true
+				t, known = root, !a.inDef
 			}
 			for i, seg := range c.segs {
 				if !known || t == nil {
@@ -487,7 +556,7 @@ func (s *lsp) fieldAt(uri string, off int) (*fieldInfo, *methodInfo, int, int) {
 		for _, c := range chains(text, a) {
 			t, known := a.dot, a.known
 			if c.root {
-				t, known = root, true
+				t, known = root, !a.inDef
 			}
 			for i, seg := range c.segs {
 				if !known || t == nil {
@@ -535,7 +604,7 @@ func (s *lsp) fieldCompletion(uri, text string, off int) ([]map[string]any, bool
 		segs := strings.Split(expr[1:], ".")
 		t, known := a.dot, a.known
 		if isRoot {
-			t, known = root, true
+			t, known = root, !a.inDef
 		}
 		for _, seg := range segs[:len(segs)-1] {
 			if !known || t == nil {
