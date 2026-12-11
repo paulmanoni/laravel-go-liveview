@@ -13,6 +13,7 @@ import (
 type funcOptions struct {
 	funcs, pure template.FuncMap
 	context     func(context.Context) template.FuncMap
+	dev         bool // Config.Dev: field typos stop the load
 }
 
 // names are the pure functions and the context ones, leaving out what

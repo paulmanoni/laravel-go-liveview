@@ -177,7 +177,7 @@ func New(cfg Config) (*Engine, error) {
 }
 
 func (e *Engine) parse() (*template.Template, error) {
-	t, handlers, scripts, broken, err := loadTemplates(e.cfg.Templates, !e.cfg.NoTracking, e.cfg.Vite, funcOptions{funcs: e.cfg.Funcs, pure: e.cfg.PureFuncs, context: e.cfg.ContextFuncs})
+	t, handlers, scripts, broken, err := loadTemplates(e.cfg.Templates, !e.cfg.NoTracking, e.cfg.Vite, funcOptions{funcs: e.cfg.Funcs, pure: e.cfg.PureFuncs, context: e.cfg.ContextFuncs, dev: e.cfg.Dev})
 	if err != nil {
 		return nil, err
 	}
@@ -559,7 +559,13 @@ func (e *Engine) checkHandlers(page any) error {
 	if err != nil {
 		return err
 	}
-	return checkUses(reflect.TypeOf(page), e.handlers[name+".html"])
+	if err := checkUses(reflect.TypeOf(page), e.handlers[name+".html"]); err != nil {
+		return err
+	}
+	if tt := t.Lookup(name); tt != nil && tt.Tree != nil {
+		return fieldProblem(checkFields(tt.Tree, reflect.TypeOf(page)), e.cfg.Dev)
+	}
+	return nil
 }
 
 // checkUses checks a template's handler and bind uses against pt, a

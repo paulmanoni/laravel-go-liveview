@@ -560,6 +560,12 @@ It doesn't run again when a dropped connection rejoins.
   functions; its `.` and `$` are the call's data, as in Go. A component's
   template may hold `{{define}}`s and `{{block}}`s too, and a prop takes
   any pipeline (`:items="slice .Rows 0 3"`).
+- Field typos are caught when the templates load: `{{.Titel}}` in a
+  page's or a component's template (on its own dot or `$`) is
+  "OrderShow has no field or method Titel (did you mean Title?)". With
+  `Config.Dev` it stops the app; without it, it is logged as a warning.
+  Paths through maps, interfaces and `{{range}}`/`{{with}}` bodies are
+  left to the render.
 - A live component's template is one element. DOM events on its tag
   (`@click`) are refused, because they belong inside its template. Events
   in slot content still go to the caller.

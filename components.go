@@ -304,6 +304,16 @@ func loadTemplates(fsys fs.FS, tracking, vite bool, fo funcOptions) (*template.T
 			return nil, nil, nil, nil, err
 		}
 	}
+	for _, f := range files {
+		if f.tag == "" || files2[f.tag] == nil || files2[f.tag].ct.base != nil {
+			continue
+		}
+		if tt := t.Lookup("x-" + f.tag); tt != nil && tt.Tree != nil {
+			if err := fieldProblem(checkFields(tt.Tree, reflect.PointerTo(files2[f.tag].ct.typ)), fo.dev); err != nil {
+				return nil, nil, nil, nil, err
+			}
+		}
+	}
 	passContext(t, ctxNames)
 	passRender(t)
 	if err := prepare(t, tracking, pure); err != nil {
