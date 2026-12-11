@@ -56,9 +56,22 @@ func loadTemplates(fsys fs.FS, tracking bool, funcs ...template.FuncMap) (*templ
 	// is that component's, wherever it sits; so is any template under
 	// components/. Other top-level templates are pages.
 	var pages []string
+	islands := map[string]*islandFile{}
 	if err := fs.WalkDir(fsys, ".", func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
+		}
+		if _, ok := islandKinds[path.Ext(p)]; ok && !d.IsDir() {
+			tag := islandTag(p)
+			if prev := islands[tag]; prev != nil {
+				return fmt.Errorf("%s and %s are both <island:%s>; rename one", prev.path, p, tag)
+			}
+			src, err := fs.ReadFile(fsys, p)
+			if err != nil {
+				return err
+			}
+			islands[tag] = readIslandFile(p, string(src))
+			return nil
 		}
 		if d.IsDir() || path.Ext(p) != ".html" {
 			return nil
@@ -115,7 +128,7 @@ func loadTemplates(fsys fs.FS, tracking bool, funcs ...template.FuncMap) (*templ
 	sort.Slice(files, func(i, j int) bool { return files[i].name < files[j].name })
 
 	for _, f := range files {
-		c := &compiler{file: f.name, comps: files2, pages: pages}
+		c := &compiler{file: f.name, comps: files2, pages: pages, islands: islands}
 		out, err := c.compile(f.src)
 		if err != nil {
 			return nil, nil, fmt.Errorf("live: %w", err)
@@ -325,6 +338,7 @@ type compiler struct {
 	n        int
 	blocks   []string // open {{range}}/{{if}}/… at this point of the file
 	inSlot   int      // >0 while compiling slot contents
+	islands  map[string]*islandFile
 }
 
 // inRange reports whether the compiler is inside a {{range}}.
