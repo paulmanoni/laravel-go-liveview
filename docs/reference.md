@@ -384,6 +384,18 @@ mounts. `load="visible"` or `load="idle"` delays loading the island;
 </island:chart>
 ```
 
+Islands don't flicker:
+
+- Without a fallback, an island holds the height it last had on that page
+  (kept for the browser session) until it mounts.
+- A navigation keeps an island the next page shows too: the same mounted
+  component hears the new page's props, instead of mounting again.
+- With `IslandAssets` set (livelaravel reads them from the Vite build), a
+  `<link rel="modulepreload">` before the island fetches its code with the
+  page. With the dev server running there are none.
+- A React island's first render is synchronous (the Vite plugin passes
+  `flushSync`), so the fallback and the component swap in one frame.
+
 ### Islands without Vite
 
 Register the island yourself, with the adapter from `/_live/`:

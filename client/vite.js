@@ -63,9 +63,9 @@ export function findIslands(dir) {
 
 const adapters = {
   react: (file) => `async () => {
-    const [c, { createElement }, { createRoot }, { reactIsland }] = await Promise.all([
-      import(${JSON.stringify(file)}), import("react"), import("react-dom/client"), import("laravel-go-liveview/react")]);
-    return reactIsland({ createElement, createRoot }, c.default);
+    const [c, { createElement }, { createRoot }, { flushSync }, { reactIsland }] = await Promise.all([
+      import(${JSON.stringify(file)}), import("react"), import("react-dom/client"), import("react-dom"), import("laravel-go-liveview/react")]);
+    return reactIsland({ createElement, createRoot, flushSync }, c.default);
   }`,
   vue: (file) => `async () => {
     const [c, { createApp, h, reactive }, { vueIsland }] = await Promise.all([

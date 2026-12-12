@@ -626,24 +626,96 @@
     return props;
   }
 
+  // Mounted islands a navigation took off the page, by name, for the
+  // next page to keep where it shows the same island (see adopt).
+  let parked = [];
+
+  // park takes root's mounted islands, before the root stops.
+  function park(root) {
+    for (const [el, inst] of root.lvIslands) {
+      if (inst.pending) continue;
+      parked.push({ name: el.getAttribute("data-lv-island"), el, inst });
+      root.lvIslands.delete(el);
+    }
+  }
+
+  function destroyIsland(inst) {
+    // A component that fails to unmount must not stop the new ones.
+    try { if (inst.destroy) inst.destroy(); } catch (e) { console.error("live: island", e); }
+    inst.gone = true;
+  }
+
+  // unpark destroys the parked islands no page took.
+  function unpark() {
+    for (const p of parked.splice(0)) destroyIsland(p.inst);
+  }
+
+  // adopt puts a mounted island of the same name in el's place: the
+  // island keeps its state and its DOM, and hears el's props.
+  function adopt(root, el, pool) {
+    const name = el.getAttribute("data-lv-island");
+    const i = pool.findIndex((p) => p.name === name);
+    if (i < 0) return false;
+    const [{ el: kept, inst }] = pool.splice(i, 1);
+    const server = kept.lvServerAttrs || new Map();
+    for (const [a] of server) if (!el.hasAttribute(a)) kept.removeAttribute(a);
+    for (const a of el.attributes) if (server.get(a.name) !== a.value) kept.setAttribute(a.name, a.value);
+    kept.lvServerAttrs = new Map([...el.attributes].map((a) => [a.name, a.value]));
+    el.replaceWith(kept);
+    root.lvIslands.set(kept, inst);
+    if (inst.update) {
+      try { inst.update(islandProps(root, kept)); } catch (e) { console.error("live: island", e); }
+    }
+    return true;
+  }
+
+  // The height an island last had, per page and place, kept for the
+  // session: an island without a fallback holds it until it mounts, so
+  // the page doesn't jump.
+  const heightKey = (el, n) => "lv-island:" + location.pathname + ":" + el.getAttribute("data-lv-island") + ":" + n;
+  function rememberHeights() {
+    const count = {};
+    for (const el of document.querySelectorAll("[data-lv-island]")) {
+      const name = el.getAttribute("data-lv-island");
+      count[name] = (count[name] || 0) + 1;
+      const h = el.offsetHeight;
+      try { if (h > 0) sessionStorage.setItem(heightKey(el, count[name]), String(h)); } catch (e) {}
+    }
+  }
+  addEventListener("pagehide", rememberHeights);
+
   function mountIslands(root) {
+    const gone = [];
     for (const [el, inst] of root.lvIslands) {
       if (!root.contains(el)) {
-        // A component that fails to unmount must not stop the new ones.
-        try { if (inst.destroy) inst.destroy(); } catch (e) { console.error("live: island", e); }
-        inst.gone = true;
         root.lvIslands.delete(el);
+        if (inst.pending) inst.gone = true;
+        else gone.push({ name: el.getAttribute("data-lv-island"), el, inst });
       }
     }
+    const count = {};
     for (const el of root.querySelectorAll("[data-lv-island]")) {
+      const name = el.getAttribute("data-lv-island");
+      count[name] = (count[name] || 0) + 1;
       if (root.lvIslands.has(el)) continue;
-      const entry = registry.get(el.getAttribute("data-lv-island"));
+      // The same island moved, or came with a navigation: keep it.
+      if (adopt(root, el, gone) || adopt(root, el, parked)) continue;
+      const entry = registry.get(name);
       if (!entry) continue;
       // Held until mounted, so a morph still updates its props, and
       // leaves the attributes its framework adds (Vue's data-v-app).
       el.lvServerAttrs = new Map([...el.attributes].map((a) => [a.name, a.value]));
-      const pending = {};
+      const pending = { pending: true };
       root.lvIslands.set(el, pending);
+      let held = false;
+      if (!entry.mount && !el.firstChild) {
+        let h = null;
+        try { h = sessionStorage.getItem(heightKey(el, count[name])); } catch (e) {}
+        if (h) {
+          el.style.minHeight = h + "px";
+          held = true;
+        }
+      }
       when(el, async () => {
         let mount = entry.mount;
         if (!mount) mount = entry.mount = await entry.load();
@@ -653,8 +725,10 @@
         let inst = mount(el, islandProps(root, el), islandLive(root, el));
         if (typeof inst === "function") inst = { destroy: inst };
         root.lvIslands.set(el, inst || {});
+        if (held) requestAnimationFrame(() => el.style.removeProperty("min-height"));
       });
     }
+    for (const g of gone) destroyIsland(g.inst);
   }
 
   // mountSetups runs <script setup> for each new data-lv-setup element,
@@ -761,14 +835,21 @@
     } else run();
   }
 
-  function islandLive(root, el) {
+  function islandLive(first, el) {
+    // The root the island is in now: a navigation may move it to another.
+    const at = () => {
+      const r = el.closest("[data-lv-root]");
+      return r && r.lvSend ? r : first;
+    };
     return {
       set(prop, value) {
         const field = parse(el, "data-lv-bind")[prop];
         if (!field) throw new Error("live: island prop " + prop + " is not bound; use bind in the template");
+        const root = at();
         root.lvSend({ t: "event", c: scope(root, el), name: "$set", args: { field, value } });
       },
       push(name, args) {
+        const root = at();
         root.lvSend({ t: "event", c: scope(root, el), name, args: args || {} });
       },
     };
@@ -981,9 +1062,11 @@
       return location.assign(final.href);
     }
     if (!how.pop) remember();
+    rememberHeights();
     for (const r of [...roots]) {
       if (patch && r === held) continue;
       setupCalls(r, "destroy");
+      park(r);
       r.lvStop();
     }
     document.title = doc.title;
@@ -1025,6 +1108,7 @@
     if (patch) held.lvReceive(patch);
     progress(false);
     boot();
+    unpark();
     const target = final.hash && document.getElementById(decodeURIComponent(final.hash.slice(1)));
     if (how.pop && how.scroll != null) scrollTo(0, how.scroll);
     else if (target) target.scrollIntoView();

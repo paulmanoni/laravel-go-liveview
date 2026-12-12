@@ -78,6 +78,10 @@ func New(cfg ...Config) *Package {
 		p.cfg.Templates = os.DirFS("resources/views")
 	}
 	p.cfg.Funcs = withVite(p.cfg.Funcs)
+	if p.cfg.IslandAssets == nil {
+		a := &islandAssets{public: "public"}
+		p.cfg.IslandAssets = a.files
+	}
 	p.cfg.PureFuncs = withFuncs(pureFuncs(), p.cfg.PureFuncs)
 	appCtx := p.cfg.ContextFuncs
 	p.viewFuncs = appCtx

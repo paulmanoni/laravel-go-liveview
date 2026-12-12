@@ -129,3 +129,27 @@ func TestIslandTag(t *testing.T) {
 		}
 	}
 }
+
+// Config.IslandAssets: the island's files are preloaded before it.
+func TestIslandPreload(t *testing.T) {
+	dir := t.TempDir()
+	os.WriteFile(dir+"/planner.html", []byte(`{{define "planner"}}{{island "Week" "days" .Days}}<island:week><i>…</i></island:week>{{island "Other"}}{{end}}`), 0o644)
+	e, err := New(Config{Templates: os.DirFS(dir), IslandAssets: func(name string) []string {
+		if name == "Week" {
+			return []string{"/build/assets/Week-1.js", "/build/assets/Week-2.css"}
+		}
+		return nil
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, _ := newSession(e, &planner{})
+	html, err := s.renderRoot(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	pre := `<link rel="modulepreload" href="/build/assets/Week-1.js"><link rel="preload" as="style" href="/build/assets/Week-2.css"><div lv-ignore data-lv-island="Week"`
+	if strings.Count(html, pre) != 2 || strings.Count(html, "<link") != 4 {
+		t.Fatalf("each Week preloads its files, Other nothing: %s", html)
+	}
+}
