@@ -25,7 +25,7 @@ var pureNames = []string{
 // request through their context, used as the framework defines them.
 var ctxNames = []string{
 	"route", "url", "config", "viteAsset", "vendorAsset", "cspNonce",
-	"feature", "user", "forHumans", "compactForHumans", "now", "dump",
+	"feature", "user", "shared", "forHumans", "compactForHumans", "now", "dump",
 }
 
 // pureFuncs are the framework's pure view helpers, for Config.PureFuncs.

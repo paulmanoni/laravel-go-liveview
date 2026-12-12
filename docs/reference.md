@@ -435,7 +435,25 @@ laravel live:dev
   `{{forHumans .At}}` and the list helpers. They read the page's request
   on the first render and each message's own request on events, as do `{{head "Orders"}}`
   and `{{dump .Order}}` (with `APP_DEBUG`). Live's own `json` and `list`
-  stay; `shared` is left out. Your `Funcs` win.
+  stay. Your `Funcs` win.
+- Values a middleware shares with `view.Share(r, "team", team)` read as
+  `{{with shared "team"}}{{.Name}}{{end}}`, fresh on every event, so a
+  layout's menu or flash messages need no page field.
+- The app's own helpers go in `ContextFuncs`, which also registers them
+  for its plain views, so one set serves both:
+
+  ```go
+  livelaravel.New(livelaravel.Config{
+      ContextFuncs: func(ctx context.Context) template.FuncMap {
+          return template.FuncMap{
+              "perm": func(p string) auth.Ability[models.User] { return policies.Perm(p) },
+          }
+      },
+  })
+  ```
+
+  `{{if can (perm "users.edit")}}`. Read the request from `ctx` inside
+  each helper, not before returning the map.
 - `APP_DEBUG` turns on template reloading and full error text.
 - `go run ./laravel/example serve` runs the example. It needs an `APP_KEY`;
   then open `http://localhost:8000`.
@@ -532,7 +550,7 @@ Other editors can run `live lsp` as an HTML language server.
 | `Templates` | required | an `fs.FS`; every `*.html` file is parsed |
 | `Funcs` | none | extra template functions; they win over the two below |
 | `PureFuncs` | none | functions whose result depends on their arguments only: a part calling them is still skipped while its values don't change |
-| `ContextFuncs` | none | `func(ctx) template.FuncMap`: functions that need the render's context (the page's request, or the socket's on events) |
+| `ContextFuncs` | none | `func(ctx) template.FuncMap`: functions that need the render's context (the page's request, or each message's on events); livelaravel registers them for the app's plain views too |
 | `Layout` | the one component embedding `live.Layout`, else a minimal document | the component that wraps a page on its first render (see below) |
 | `Prefix` | `/_live` | where `Runtime()` is mounted |
 | `SessionTTL` | 1 minute | how long a session waits for its browser to join, or to rejoin |

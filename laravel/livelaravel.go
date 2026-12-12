@@ -39,7 +39,11 @@ import (
 
 // Config is the engine's configuration. Prefix defaults to "/_live";
 // Dev follows the app's Debug setting unless set; Owner defaults to the
-// framework session's id plus the signed-in user's id.
+// framework session's id plus the signed-in user's id. ContextFuncs are
+// the app's own template helpers, as laravel.Options.ViewFuncs: they are
+// registered for the app's plain views too, so both kinds of view share
+// one set. Read the request from ctx inside each helper, not before
+// returning the map: it is also called without one.
 type Config = live.Config
 
 // Package is the live pages package of a go.laravel.com app.
@@ -56,6 +60,9 @@ type Package struct {
 	appCfg   *config.Config
 	disp     dispatcher
 	services []func(ctx context.Context) any
+	// viewFuncs are the app's Config.ContextFuncs, registered for its
+	// plain views too.
+	viewFuncs func(ctx context.Context) template.FuncMap
 	plans    sync.Map // reflect.Type -> []injection
 }
 
@@ -73,6 +80,7 @@ func New(cfg ...Config) *Package {
 	p.cfg.Funcs = withVite(p.cfg.Funcs)
 	p.cfg.PureFuncs = withFuncs(pureFuncs(), p.cfg.PureFuncs)
 	appCtx := p.cfg.ContextFuncs
+	p.viewFuncs = appCtx
 	p.cfg.ContextFuncs = func(ctx context.Context) template.FuncMap {
 		if appCtx == nil {
 			return contextFuncs(ctx)
@@ -186,6 +194,8 @@ func (p *Package) Register(r *laravel.Registrar) error {
 	}
 	p.appCfg = r.Config()
 	r.Middleware(func(m *laravel.Middleware) { p.mw = m })
+	// One set of helpers for live templates and the app's other views.
+	r.ViewFuncs(p.viewFuncs)
 	if p.cfg.Within == nil {
 		p.cfg.Within = p.within
 	}
