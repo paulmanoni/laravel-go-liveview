@@ -1,1 +1,1 @@
-{{define "shared"}}<p>{{.Qty}}|{{shared "seen"}}|{{visit}}</p>{{end}}
+{{define "shared"}}<p>{{.Qty}}|{{shared "seen"}}|{{visit}}|{{request.URL.Path}}|{{if request.RouteIs "shared.page"}}named{{end}}|{{if request.Is "shared"}}is{{end}}|{{route "shared.page" false}}|{{if can "x"}}can{{else}}cannot{{end}}</p>{{end}}

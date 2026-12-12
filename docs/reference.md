@@ -436,6 +436,12 @@ laravel live:dev
   on the first render and each message's own request on events, as do `{{head "Orders"}}`
   and `{{dump .Order}}` (with `APP_DEBUG`). Live's own `json` and `list`
   stay. Your `Funcs` win.
+- `{{request}}` is the framework request, as Laravel's `request()`:
+  `{{if request.RouteIs "orders.*"}}`, `{{if request.Is "admin/users*"}}`,
+  `{{request.URL.Path}}`. `{{if can "orders.edit"}}` takes a permission
+  name and asks the signed-in user's `Can(string) bool`; a guest has
+  none. `{{route "orders.show" "order" .ID false}}` is the path alone, as
+  Laravel's `route(name, [], false)`. All work in the app's plain views too.
 - Values a middleware shares with `view.Share(r, "team", team)` read as
   `{{with shared "team"}}{{.Name}}{{end}}`, fresh on every event, so a
   layout's menu or flash messages need no page field.

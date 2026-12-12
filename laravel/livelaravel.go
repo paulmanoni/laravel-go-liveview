@@ -63,7 +63,7 @@ type Package struct {
 	// viewFuncs are the app's Config.ContextFuncs, registered for its
 	// plain views too.
 	viewFuncs func(ctx context.Context) template.FuncMap
-	plans    sync.Map // reflect.Type -> []injection
+	plans     sync.Map // reflect.Type -> []injection
 }
 
 // New returns the package; Templates default to resources/views.
@@ -193,8 +193,14 @@ func (p *Package) Register(r *laravel.Registrar) error {
 		p.cfg.Owner = owner
 	}
 	p.appCfg = r.Config()
-	r.Middleware(func(m *laravel.Middleware) { p.mw = m })
-	// One set of helpers for live templates and the app's other views.
+	r.Middleware(func(m *laravel.Middleware) {
+		p.mw = m
+		// The app's plain views read their request as live ones do.
+		m.Web.Append(web.MiddlewareFunc(viewRequest))
+	})
+	// One set of helpers for live templates and the app's other views:
+	// request and string abilities, then the app's own.
+	r.ViewFuncs(plainFuncs)
 	r.ViewFuncs(p.viewFuncs)
 	if p.cfg.Within == nil {
 		p.cfg.Within = p.within
