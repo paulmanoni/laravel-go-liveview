@@ -90,6 +90,20 @@ func (s *templateSet) funcs() template.FuncMap {
 			}
 			return callFunc(name, fn, args)
 		},
+		// lvReady says whether a <Suspense> shows its content: once a
+		// browser has joined. Before, it shows the fallback, and the page
+		// renders again on the join.
+		"lvReady": func(root any) (bool, error) {
+			f, err := frameOf(root)
+			if err != nil {
+				return false, err
+			}
+			if s := f.r.s; s != nil && !s.joined {
+				s.suspended.Store(true)
+				return false, nil
+			}
+			return true, nil // joined, or no page to join
+		},
 		"slotDot": func(root any) ([]any, error) {
 			f, err := frameOf(root)
 			if err != nil {

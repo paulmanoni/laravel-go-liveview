@@ -164,6 +164,9 @@ func loadTemplates(fsys fs.FS, tracking, vite bool, fo funcOptions) (*template.T
 			return nil, nil, nil, nil, fmt.Errorf("live: %w", err)
 		}
 		text, script, names, err := extractScripts(p, tag, string(src), r)
+		if err == nil {
+			text, err = expandSuspense(p, text)
+		}
 		if err != nil {
 			return nil, nil, nil, nil, fmt.Errorf("live: %w", err)
 		}
@@ -233,6 +236,9 @@ func loadTemplates(fsys fs.FS, tracking, vite bool, fo funcOptions) (*template.T
 			continue
 		}
 		text, _, names, err := extractScripts(p, "", string(src), r)
+		if err == nil {
+			text, err = expandSuspense(p, text)
+		}
 		if err != nil && copies[p] {
 			broken[pageName(p)] = fmt.Errorf("live: %w", err) // said when used as a page
 			continue

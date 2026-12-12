@@ -694,6 +694,26 @@ func (p *Report) Connected(ctx context.Context) error {
 
 It doesn't run again when a dropped connection rejoins.
 
+### Suspense
+
+`<Suspense>` is built in, so it needs no import. On the first paint it
+shows its fallback. Once the browser joins, the page renders again with
+the content, so the components inside run their `Init` only then. Each
+component loads its own data, and the page needs no `Loaded` flag.
+
+```html
+<Suspense>
+  <OrdersTable />
+  <x-slot:fallback><div class="skeleton"></div></x-slot:fallback>
+</Suspense>
+```
+
+- The fallback slot comes first or last inside `<Suspense>`. Without one,
+  nothing shows until the join.
+- Suspense blocks nest, and a component's template can use them.
+- Outside a live page, such as in a plain view, the content renders at
+  once.
+
 ## Component rules
 
 - `default:"…"` sets a prop's default, and `live:",required"` makes it

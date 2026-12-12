@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"unicode"
 )
@@ -38,6 +39,9 @@ type Session struct {
 	byCID   map[string]string     // DOM id -> path
 	nextC   int
 	joined  bool // a browser has joined: Connected has run
+	// suspended says a render showed a <Suspense> fallback, which the
+	// page renders again once a browser joins.
+	suspended atomic.Bool
 
 	v   int           // the version of the trees the browser holds after the last reply
 	req *http.Request // the page's request, for patches
@@ -250,7 +254,7 @@ func (s *Session) stamp(p Patch) Patch {
 // joins, and returns what it changed; false when there is nothing to send.
 func (s *Session) connected(ctx context.Context) (Patch, bool) {
 	s.mu.Lock()
-	if s.joined || !reflect.ValueOf(s.page).MethodByName("Connected").IsValid() {
+	if s.joined || !s.waits() {
 		s.joined = true
 		s.mu.Unlock()
 		return Patch{}, false
@@ -274,19 +278,28 @@ func (s *Session) connectedIn(ctx context.Context) (Patch, bool) {
 	s.injectAll(ctx)
 	s.joined = true
 	pv := reflect.ValueOf(s.page)
-	if !pv.MethodByName("Connected").IsValid() {
+	hook := pv.MethodByName("Connected").IsValid()
+	if !hook && !s.suspended.Load() {
 		return Patch{}, false
 	}
 	s.js, s.emits = nil, nil
 	ctx = context.WithValue(ctx, sessionKey{}, s)
-	if err := connectedHook(pv, ctx); err != nil {
-		return Patch{Error: s.e.errorText(err), JS: s.js}, true
+	if hook {
+		if err := connectedHook(pv, ctx); err != nil {
+			return Patch{Error: s.e.errorText(err), JS: s.js}, true
+		}
 	}
 	trees, err := s.update(ctx, "", nil)
 	if err != nil {
 		return Patch{Error: s.e.errorText(err), JS: s.js}, true
 	}
 	return s.stamp(Patch{Trees: trees, JS: s.js}), true
+}
+
+// waits reports whether the page renders again once a browser joins:
+// it has a Connected hook, or showed a <Suspense> fallback.
+func (s *Session) waits() bool {
+	return s.suspended.Load() || reflect.ValueOf(s.page).MethodByName("Connected").IsValid()
 }
 
 // connectedHook runs Connected, which runs outside a request's handler,
