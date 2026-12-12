@@ -73,7 +73,7 @@ func TestSharedAndAppHelpers(t *testing.T) {
 	client := &http.Client{Jar: jar}
 
 	body := get(t, client, srv.URL+"/shared")
-	if !strings.Contains(body, "<p>0|seen 1|visit 1|/shared|named|is|cannot</p>") {
+	if !strings.Contains(body, "<p>0|seen 1|visit 1|/shared|named|is|/shared|cannot</p>") {
 		t.Fatalf("first render: %s", body)
 	}
 	sid := regexp.MustCompile(`data-lv-session="([^"]+)"`).FindStringSubmatch(body)[1]
@@ -98,7 +98,7 @@ func TestSharedAndAppHelpers(t *testing.T) {
 	if r := post(map[string]any{"t": "event", "ref": 1, "name": "Add"}); !strings.Contains(r, "seen 2") || !strings.Contains(r, "visit 2") || !strings.Contains(r, "named") {
 		t.Fatalf("event: %s", r)
 	}
-	if body := get(t, client, srv.URL+"/plain"); !strings.Contains(body, "<p>seen 3|visit 3|/plain|named|cannot</p>") {
+	if body := get(t, client, srv.URL+"/plain"); !strings.Contains(body, "<p>seen 3|visit 3|/plain|named|/plain|cannot</p>") {
 		t.Fatalf("plain view: %s", body)
 	}
 }

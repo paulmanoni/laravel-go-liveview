@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"html/template"
+	"net/url"
 	"reflect"
 
 	"go.laravel.com/head"
@@ -130,6 +131,9 @@ func contextFuncs(ctx context.Context) template.FuncMap {
 		return a.Allowed(ctx)
 	}
 
+	if f, ok := all["route"].(func(string, ...any) (string, error)); ok {
+		out["route"] = relativeRoute(f)
+	}
 	out["request"] = func() (*web.Request, error) {
 		if r := Request(ctx); r != nil {
 			return r, nil
@@ -252,7 +256,7 @@ func plainFuncs(ctx context.Context) template.FuncMap {
 		}
 		return f(ability)
 	}
-	return template.FuncMap{
+	out := template.FuncMap{
 		"request": func() (*web.Request, error) {
 			if r := Request(ctx); r != nil {
 				return r, nil
@@ -264,5 +268,34 @@ func plainFuncs(ctx context.Context) template.FuncMap {
 			ok, err := ability(a)
 			return !ok, err
 		},
+	}
+	if f, ok := all["route"].(func(string, ...any) (string, error)); ok {
+		out["route"] = relativeRoute(f)
+	}
+	return out
+}
+
+// relativeRoute is the framework's route helper, where a last argument
+// of false asks for the path alone, as Laravel's route(name, [], false):
+// {{route "orders.show" "order" .ID false}}.
+func relativeRoute(route func(string, ...any) (string, error)) func(string, ...any) (string, error) {
+	return func(name string, params ...any) (string, error) {
+		n := len(params)
+		if n%2 == 0 || params[n-1] != false {
+			return route(name, params...)
+		}
+		abs, err := route(name, params[:n-1]...)
+		if err != nil {
+			return "", err
+		}
+		u, err := url.Parse(abs)
+		if err != nil {
+			return "", err
+		}
+		u.Scheme, u.Host, u.User = "", "", nil
+		if u.Path == "" {
+			u.Path = "/"
+		}
+		return u.String(), nil
 	}
 }
