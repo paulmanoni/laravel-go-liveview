@@ -179,6 +179,11 @@ A method that returns `(string, error)` works anywhere in a template:
 `{{.Total}}` shows the string. Its error fails the render, or shows the
 error slot inside `<Suspense>`.
 
+A method that takes a context, `Stats(ctx context.Context) (Stats, error)`,
+is read the same way (`{{with .Stats}}`). The engine loads it once per
+session, after the join inside `<Suspense>`, and `live.Reload(ctx, "Stats")`
+loads it again. See [deferred values](docs/reference.md#deferred-values).
+
 ## Streams
 
 A feed or a log can grow without bound. The browser keeps a
