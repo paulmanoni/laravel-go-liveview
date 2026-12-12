@@ -428,7 +428,7 @@ func members(t *typeInfo, ts map[string]*typeInfo) ([]*fieldInfo, []*methodInfo)
 			}
 		}
 		for n, m := range t.Methods {
-			if _, ok := methods[n]; !ok && !m.HasCtx && len(m.Params) == 0 && !reserved[n] {
+			if _, ok := methods[n]; !ok && (!m.HasCtx || m.Deferred) && len(m.Params) == 0 && !reserved[n] {
 				methods[n] = m
 			}
 		}

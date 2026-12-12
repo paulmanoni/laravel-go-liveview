@@ -359,6 +359,11 @@ func loadTemplates(fsys fs.FS, tracking, vite bool, fo funcOptions) (*template.T
 			return nil, nil, nil, nil, err
 		}
 	}
+	dnames := deferredNames(comps)
+	for n := range fo.deferNames {
+		dnames[n] = true
+	}
+	passDefer(t, dnames)
 	for _, f := range files {
 		if f.tag == "" || files2[f.tag] == nil || files2[f.tag].ct.base != nil {
 			continue

@@ -162,6 +162,10 @@ type Engine struct {
 
 	mu   sync.RWMutex
 	tmpl *template.Template
+	// deferNames are the pages' deferred methods (defer.go), which
+	// the templates read with the context.
+	deferMu    sync.Mutex
+	deferNames map[string]bool
 
 	pending sync.Map // session id -> *pendingSession
 
@@ -215,7 +219,7 @@ func New(cfg Config) (*Engine, error) {
 
 func (e *Engine) parse() (*template.Template, error) {
 	fsys, pkgs := templateFS(e.cfg.Templates, e.cfg.Dev)
-	t, handlers, scripts, broken, err := loadTemplates(fsys, !e.cfg.NoTracking, e.cfg.Vite, funcOptions{funcs: e.cfg.Funcs, pure: e.cfg.PureFuncs, context: e.cfg.ContextFuncs, dev: e.cfg.Dev, pkgs: pkgs})
+	t, handlers, scripts, broken, err := loadTemplates(fsys, !e.cfg.NoTracking, e.cfg.Vite, funcOptions{funcs: e.cfg.Funcs, pure: e.cfg.PureFuncs, context: e.cfg.ContextFuncs, dev: e.cfg.Dev, pkgs: pkgs, deferNames: e.pageDeferNames()})
 	if err != nil {
 		return nil, err
 	}
@@ -621,6 +625,9 @@ func newID() string {
 // checkHandlers checks the @event handlers a page's template file names
 // against the page's methods.
 func (e *Engine) checkHandlers(page any) error {
+	if err := e.addDeferred(page); err != nil {
+		return err
+	}
 	t, err := e.templates()
 	if err != nil {
 		return err

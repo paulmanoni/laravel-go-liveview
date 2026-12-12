@@ -42,6 +42,9 @@ type Session struct {
 	// suspended says a render showed a <Suspense> fallback, which the
 	// page renders again once a browser joins.
 	suspended atomic.Bool
+	// deferred are the deferred methods' values (defer.go).
+	deferMu  sync.Mutex
+	deferred map[string]any
 
 	v   int           // the version of the trees the browser holds after the last reply
 	req *http.Request // the page's request, for patches
@@ -288,6 +291,9 @@ func (s *Session) connectedIn(ctx context.Context) (Patch, bool) {
 		if err := connectedHook(pv, ctx); err != nil {
 			return Patch{Error: s.e.errorText(err), JS: s.js}, true
 		}
+	}
+	if s.suspended.Load() {
+		s.prefetch(ctx)
 	}
 	trees, err := s.update(ctx, "", nil)
 	if err != nil {

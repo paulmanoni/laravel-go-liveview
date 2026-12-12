@@ -34,11 +34,20 @@ type frame struct {
 	r    *renderPass
 	path string // the live component's identity path; "" for the page
 	cid  string // its DOM id; "" for the page
+	// owner is the page or component instance rendering, and key where
+	// the session keeps its deferred values.
+	owner any
+	key   string
 }
 
 func (r *renderPass) enter(owner any, path, cid string) {
-	renders.Store(owner, &frame{r: r, path: path, cid: cid})
-	r.owners = append(r.owners, owner)
+	r.enterAs(owner, &frame{r: r, path: path, cid: cid, owner: owner, key: path})
+}
+
+// enterAs registers the frame fr under at, a template root.
+func (r *renderPass) enterAs(at any, fr *frame) {
+	renders.Store(at, fr)
+	r.owners = append(r.owners, at)
 }
 
 func (r *renderPass) done() {
@@ -90,6 +99,8 @@ func (s *templateSet) funcs() template.FuncMap {
 			}
 			return callFunc(name, fn, args)
 		},
+		// lvDefer reads a deferred method (see passDefer).
+		"lvDefer": s.lvDefer,
 		"slotDot": func(root any) ([]any, error) {
 			f, err := frameOf(root)
 			if err != nil {
@@ -310,7 +321,15 @@ func (s *templateSet) xnew(root, dot any, tag, site string, kv ...any) (any, err
 		entry.on = on
 		entry.parent = f.path
 	}
-	r.enter(v.Interface(), path, cid)
+	dkey := path
+	if !ct.live && hasDeferred(ct.typ) {
+		// A stateless instance is made again each render: its deferred
+		// values are kept by place and props.
+		at := f.key + "/" + site
+		r.count["s:"+at]++
+		dkey = fmt.Sprintf("%s@%d?%s", at, r.count["s:"+at], propsKey(sv, ct, passed))
+	}
+	r.enterAs(v.Interface(), &frame{r: r, path: path, cid: cid, owner: v.Interface(), key: dkey})
 	return v.Interface(), nil
 }
 

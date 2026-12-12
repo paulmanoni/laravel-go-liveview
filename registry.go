@@ -244,7 +244,7 @@ func describe(t reflect.Type) (*componentType, error) {
 		pt := reflect.PointerTo(t)
 		for i := 0; i < pt.NumMethod(); i++ {
 			m := pt.Method(i)
-			if _, hook := hooks[false][m.Name]; !hook && m.Type.NumIn() >= 2 && m.Type.In(1) == ctxType {
+			if _, hook := hooks[false][m.Name]; !hook && !deferred(m) && m.Type.NumIn() >= 2 && m.Type.In(1) == ctxType {
 				return nil, fmt.Errorf("live: %s.%s handles events, so %s embeds live.LiveComponent, not live.Component", t.Name(), m.Name, t.Name())
 			}
 		}

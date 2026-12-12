@@ -41,6 +41,7 @@ type methodInfo struct {
 	Signature string
 	Handler   bool // takes a context.Context first, returns nothing or an error
 	HasCtx    bool // takes a context.Context first
+	Deferred  bool // takes only a context.Context, returns a value and an error: read as a field
 }
 
 // reserved methods are lifecycle hooks, not events.
@@ -172,6 +173,7 @@ func typesIndex(root string) map[string]*typeInfo {
 				m.HasCtx = ctxAlias != "" && first == ctxAlias+".Context"
 				m.Handler = m.HasCtx && (results == "" || results == "error")
 				m.Params = params
+				m.Deferred = m.HasCtx && len(params) == 1 && d.Type.Results != nil && len(d.Type.Results.List) == 2 && strings.HasSuffix(results, ", error")
 				if m.HasCtx {
 					m.Params = params[1:]
 				}

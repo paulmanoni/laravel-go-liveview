@@ -25,7 +25,7 @@ type partialCall struct{ dot any }
 // rootFuncs are the functions that find the render through $.
 var rootFuncs = map[string]bool{
 	"xnew": true, "slotDot": true, "liveScope": true, "liveScopeAttr": true,
-	"lvBase": true, "lvC": true, "lvCtx": true, "lvPartial": true, "lvArg": true,
+	"lvBase": true, "lvC": true, "lvCtx": true, "lvDefer": true, "lvPartial": true, "lvArg": true,
 }
 
 const partialVar = "$lvd"
@@ -38,7 +38,7 @@ func lvPartial(root, arg any) any {
 		return arg
 	}
 	pc := &partialCall{dot: arg}
-	f.r.enter(pc, f.path, f.cid)
+	f.r.enterAs(pc, &frame{r: f.r, path: f.path, cid: f.cid, owner: f.owner, key: f.key})
 	return pc
 }
 
