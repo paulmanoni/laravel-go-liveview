@@ -277,7 +277,11 @@ var templateFuncs = []struct{ name, detail, doc string }{
 
 // laravelFuncs are the framework's view helpers livelaravel adds.
 var laravelFuncs = []struct{ name, detail, doc string }{
-	{"route", "route \"orders.show\" \"order\" .ID", "The URL of a named route."},
+	{"route", "route \"orders.show\" \"order\" .ID", "The URL of a named route. A last argument false makes it relative: route \"orders.index\" false is /orders."},
+	{"request", "request", "The current request (*web.Request): request.RouteIs \"orders.*\", request.Is \"admin/*\", request.URL.Path."},
+	{"shared", "shared \"key\"", "A value middleware shared with the request's views (view.Share(r, \"team\", team))."},
+	{"cspNonce", "cspNonce", "The request's Content-Security-Policy nonce, for inline scripts."},
+	{"vendorAsset", "vendorAsset \"pkg/file.js\"", "A published vendor asset's URL."},
 	{"url", "url \"/about\"", "An absolute URL for a path."},
 	{"config", "config", "The app's config: {{config.App.Name}}."},
 	{"csrfField", "csrfField", "The hidden _token input for a form."},
@@ -292,8 +296,8 @@ var laravelFuncs = []struct{ name, detail, doc string }{
 	{"user", "user", "The signed-in user, or nil."},
 	{"auth", "auth", "Whether a user is signed in."},
 	{"guest", "guest", "Whether no user is signed in."},
-	{"can", "can (updatePost .)", "Whether the user has the ability (an auth.Ability from a policy)."},
-	{"cannot", "cannot (updatePost .)", "Whether the user lacks the ability."},
+	{"can", "can \"orders.update\"  or  can (updatePost .)", "Whether the user may: a permission name (the user's Can(string) bool), or an auth.Ability from a policy."},
+	{"cannot", "cannot \"orders.update\"", "Whether the user may not: a permission name, or an auth.Ability."},
 	{"feature", "feature \"new_api\"", "A feature flag's value."},
 	{"head", "head \"Orders\"", "The page's <title> and meta tags."},
 	{"vite", "vite \"resources/js/app.ts\"", "The script and style tags of Vite entries."},
@@ -356,11 +360,7 @@ func (s *lsp) funcCompletion(text string, a action, off int, partial string) []m
 				"textEdit": map[string]any{"range": r, "newText": k}})
 		}
 	}
-	funcs := templateFuncs
-	if s.usesLaravel() {
-		funcs = append(funcs[:len(funcs):len(funcs)], laravelFuncs...)
-	}
-	for _, f := range funcs {
+	for _, f := range s.helperFuncs() {
 		items = append(items, map[string]any{"label": f.name, "kind": 3, "detail": f.detail, "documentation": f.doc,
 			"sortText": "3" + f.name, "textEdit": map[string]any{"range": r, "newText": f.name}})
 	}
