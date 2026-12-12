@@ -176,6 +176,9 @@ func (s *templateSet) xnew(root, dot any, tag, site string, kv ...any) (any, err
 		return nil, err
 	}
 	r := f.r
+	if ct == suspenseCT {
+		return s.suspend(f, root, dot, kv)
+	}
 
 	var key any
 	for i := 0; i+1 < len(kv); i += 2 {

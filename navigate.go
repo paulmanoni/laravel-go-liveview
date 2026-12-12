@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
-	"reflect"
 	"strings"
 	"sync"
 	"time"
@@ -279,12 +278,14 @@ func (s *Session) navigate(ctx context.Context, page any, r *http.Request) (Patc
 	}{s.page, s.comps, s.byCID, s.nextC, s.req, s.joined, s.sh.snapshot()}
 	s.page, s.comps, s.byCID, s.nextC = page, map[string]*liveEntry{}, map[string]string{}, 0
 	s.req, s.joined = r.Clone(context.Background()), false
+	suspended := s.suspended.Swap(false)
 	s.js, s.emits = nil, nil
 	s.sh.deps = map[string]map[uint64]bool{} // nothing of the old page is kept by value
 	trees, err := s.update(context.WithValue(ctx, sessionKey{}, s), "", nil)
 	if err != nil || s.e.transportFor(s) != s.tr {
 		s.page, s.comps, s.byCID, s.nextC, s.req, s.joined = old.page, old.comps, old.byCID, old.nextC, old.req, old.joined
 		s.sh.restore(old.snap)
+		s.suspended.Store(suspended)
 		return Patch{}, false
 	}
 	return s.stamp(Patch{Trees: trees, JS: s.js}), true
@@ -303,7 +304,7 @@ func (e *Engine) serveNavigate(w http.ResponseWriter, r *http.Request, layout *c
 	reply := e.layoutReply(r, page, text)
 	reply.Patch = &serverMsg{T: "ok", Patch: p}
 	writeNav(w, reply)
-	if reflect.ValueOf(page).MethodByName("Connected").IsValid() {
+	if s.waits() {
 		// As on a join: what the page loads once it shows comes after.
 		// The request's context: what its middleware put there, such as
 		// the signed-in user, is the page's.

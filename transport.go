@@ -37,7 +37,7 @@ func (e *Engine) transportFor(s *Session) string {
 	if len(s.comps) > 0 {
 		return transportWebsocket
 	}
-	if reflect.ValueOf(s.page).MethodByName("Connected").IsValid() {
+	if s.waits() {
 		return transportSSE
 	}
 	return transportHTTP
@@ -109,7 +109,7 @@ func (s *Session) handle(ctx context.Context, m clientMsg) []serverMsg {
 	switch m.T {
 	case "join":
 		msgs := []serverMsg{{T: "render", Ref: m.Ref, Patch: s.RenderContext(ctx)}}
-		if reflect.ValueOf(s.page).MethodByName("Connected").IsValid() {
+		if s.waits() {
 			// What the page loads once the browser is there arrives on
 			// the event stream, so the join answers at once.
 			bctx := context.WithoutCancel(ctx)
