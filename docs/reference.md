@@ -470,6 +470,10 @@ laravel live:dev
   you. There are no `live.Register` lines and no generated files. It also
   rebuilds when a `.go` file under `resources/` changes, and Ctrl+C stops
   both the dev server and your app.
+- `laravel dev` runs the app's `npm run dev` (Vite, for islands and
+  component scripts). Without the laravel CLI, live:dev runs it itself
+  when `package.json` has a `dev` script and no Vite dev server answers at
+  `public/hot`; Ctrl+C stops it too.
   Everything `laravel dev` starts (air, a queue worker) builds with the
   components registered, so `.air.toml` needs nothing.
 - In a module that requires vuka, whose `go` shim builds with an overlay
@@ -477,7 +481,15 @@ laravel live:dev
   `zz_live_register.go` files in the packages instead. Commit them: any
   build, `air` and `go test` included, then registers the components.
 - `laravel live:build -o bin/app` is `go build` with the same
-  registration, for the binary you deploy.
+  registration, for the binary you deploy. It runs `npm run build` first
+  (`-no-assets` skips it), so a `public/` package that embeds the build
+  (`//go:embed all:*`) carries the current assets. Pass that FS as
+  `Config.Public` and the binary needs neither `public/` nor Node on the
+  server:
+
+  ```go
+  livelaravel.New(livelaravel.Config{Templates: resources.Views, Vite: true, Public: public.FS()})
+  ```
 - Pages are ordinary framework routes, so `.Name`, `.Middleware` and
   `route:list` work, and pages and events run through the web middleware.
   Inside `route.Prefix` or `route.Group`, use

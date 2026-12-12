@@ -18,7 +18,8 @@ import (
 // so every go command laravel dev starts sees the registrations, and keeps
 // the overlay current while files change. Otherwise it builds the module's
 // main package to one fixed binary in the overlay directory (overwritten,
-// never accumulated), runs it, and rebuilds and restarts on save.
+// never accumulated), runs it, and rebuilds and restarts on save, with
+// npm run dev beside it unless a Vite dev server already answers.
 func dev(o *overlay, args []string) error {
 	if _, err := o.refresh(); err != nil {
 		return err
@@ -44,6 +45,11 @@ func dev(o *overlay, args []string) error {
 			}
 		})
 	}
+
+	// Without laravel dev, which runs the app's npm run dev itself, the
+	// islands and component scripts need Vite: start it unless it runs.
+	stopVite := startVite(o.root)
+	defer stopVite()
 
 	bin := filepath.Join(o.dir, "bin", "app")
 	if err := os.MkdirAll(filepath.Dir(bin), 0o755); err != nil {

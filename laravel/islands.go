@@ -16,7 +16,7 @@ import (
 // island. With the dev server running (public/hot), it is the island's
 // source there, from the map the Vite plugin writes.
 type islandAssets struct {
-	public string
+	public func() string // the public directory (see publicDir)
 
 	mu       sync.Mutex
 	modified time.Time
@@ -35,10 +35,11 @@ type manifestChunk struct {
 var islandExt = map[string]bool{".vue": true, ".jsx": true, ".tsx": true}
 
 func (a *islandAssets) files(name string) []string {
-	if hot, err := os.ReadFile(filepath.Join(a.public, "hot")); err == nil {
-		return a.devFiles(strings.TrimRight(strings.TrimSpace(string(hot)), "/"), name)
+	public := a.public()
+	if hot, err := os.ReadFile(filepath.Join(public, "hot")); err == nil {
+		return a.devFiles(public, strings.TrimRight(strings.TrimSpace(string(hot)), "/"), name)
 	}
-	build := filepath.Join(a.public, "build")
+	build := filepath.Join(public, "build")
 	p := filepath.Join(build, ".vite", "manifest.json")
 	info, err := os.Stat(p)
 	if err != nil {
@@ -67,8 +68,8 @@ func (a *islandAssets) files(name string) []string {
 
 // devFiles is the island's source on the dev server, from the map the
 // Vite plugin writes (public/live-islands.json).
-func (a *islandAssets) devFiles(hot, name string) []string {
-	p := filepath.Join(a.public, "live-islands.json")
+func (a *islandAssets) devFiles(public, hot, name string) []string {
+	p := filepath.Join(public, "live-islands.json")
 	info, err := os.Stat(p)
 	if err != nil {
 		return nil

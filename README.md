@@ -254,7 +254,7 @@ a permission name or a policy ability:
 ```
 
 `laravel live:dev` runs the app and registers your components and their
-templates for you. `laravel live:build` builds it the same way. Restart
+templates for you, with Vite (`npm run dev`) beside it. `laravel live:build` builds it the same way. Restart
 `live:dev` after upgrading the library, so the new generator writes the
 registration files.
 

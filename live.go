@@ -108,6 +108,11 @@ type Config struct {
 	// livelaravel reads them from the Vite manifest.
 	IslandAssets func(name string) []string
 
+	// Public is the app's public directory, embedded (//go:embed all:*
+	// in public/), for a binary deployed without it: livelaravel reads
+	// the Vite manifest from it when public/ has no build or dev server.
+	Public fs.FS
+
 	// Owner names who a request comes from, such as a session id plus a
 	// user id. A page's socket joins only from a request with the same
 	// owner as the request that rendered it. Nil accepts any owner.

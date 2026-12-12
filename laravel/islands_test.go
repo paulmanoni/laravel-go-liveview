@@ -15,7 +15,7 @@ func TestIslandAssets(t *testing.T) {
   "resources/js/islands/date_picker.tsx": {"file": "assets/date_picker-5.js", "isDynamicEntry": true, "imports": ["_vue-3.js"]},
   "_vue-3.js": {"file": "assets/vue-3.js"}
 }`), 0o644)
-	a := &islandAssets{public: "public"}
+	a := &islandAssets{public: func() string { return "public" }}
 	if got, want := a.files("Crud"), []string{"/build/assets/Crud-2.js", "/build/assets/Crud-4.css", "/build/assets/vue-3.js"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %v, want %v", got, want)
 	}
