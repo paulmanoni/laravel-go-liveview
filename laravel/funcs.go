@@ -11,6 +11,7 @@ import (
 	"go.laravel.com/session"
 	"go.laravel.com/validation"
 	"go.laravel.com/view"
+	"go.laravel.com/web"
 )
 
 // pureNames are the framework's view helpers whose result depends on
@@ -117,15 +118,24 @@ func contextFuncs(ctx context.Context) template.FuncMap {
 		return display(choice) == want, nil
 	}
 	can := func(ability any) (bool, error) {
+		if name, ok := ability.(string); ok {
+			return userCan(user(), name)
+		}
 		a, ok := ability.(interface {
 			Allowed(ctx context.Context) (bool, error)
 		})
 		if !ok {
-			return false, fmt.Errorf("livelaravel: can takes an auth.Ability or an auth.GuestAbility, such as a policy returns, not a %T", ability)
+			return false, fmt.Errorf("livelaravel: can takes an auth.Ability or an auth.GuestAbility, such as a policy returns, or a permission name, not a %T", ability)
 		}
 		return a.Allowed(ctx)
 	}
 
+	out["request"] = func() (*web.Request, error) {
+		if r := Request(ctx); r != nil {
+			return r, nil
+		}
+		return nil, fmt.Errorf("livelaravel: request needs the request, but this render has none (in a {{template}} called with another dot than the page's, pass the value from the page instead)")
+	}
 	out["csrfToken"] = token
 	out["csrfField"] = func() (template.HTML, error) {
 		t, err := token()
@@ -202,4 +212,57 @@ func display(value any) string {
 		return display(v.Elem().Interface())
 	}
 	return fmt.Sprint(value)
+}
+
+// userCan reports whether user, the signed-in user, holds the named
+// permission: {{if can "orders.edit"}} asks its Can(string) bool. A
+// guest holds none.
+func userCan(user any, name string) (bool, error) {
+	if user == nil {
+		return false, nil
+	}
+	u, ok := user.(interface{ Can(string) bool })
+	if !ok {
+		return false, fmt.Errorf("livelaravel: can %q needs the user type %T to have a Can(string) bool method; pass an auth.Ability instead", name, user)
+	}
+	return u.Can(name), nil
+}
+
+// viewRequest puts the request on its context, for the request helper
+// in the app's plain views.
+func viewRequest(r *web.Request, next web.Next) *web.Response {
+	return next(r.WithContext(context.WithValue(r.Context(), requestKey{}, r)))
+}
+
+// plainFuncs are the helpers live adds to the app's plain views, over
+// the framework's: request, and can and cannot with a permission name.
+func plainFuncs(ctx context.Context) template.FuncMap {
+	all := view.Funcs(ctx)
+	ability := func(ability any) (bool, error) {
+		if name, ok := ability.(string); ok {
+			f, _ := all["user"].(func() any)
+			if f == nil {
+				return false, nil
+			}
+			return userCan(f(), name)
+		}
+		f, _ := all["can"].(func(any) (bool, error))
+		if f == nil {
+			return false, fmt.Errorf("livelaravel: the framework has no can helper")
+		}
+		return f(ability)
+	}
+	return template.FuncMap{
+		"request": func() (*web.Request, error) {
+			if r := Request(ctx); r != nil {
+				return r, nil
+			}
+			return nil, fmt.Errorf("livelaravel: request needs the request, but this view isn't rendering for one")
+		},
+		"can": ability,
+		"cannot": func(a any) (bool, error) {
+			ok, err := ability(a)
+			return !ok, err
+		},
+	}
 }
