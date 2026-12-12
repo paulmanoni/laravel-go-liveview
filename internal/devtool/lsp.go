@@ -299,6 +299,9 @@ func (s *lsp) completion(p docPos) any {
 	if ts, ok := s.templateNameCompletion(p.TextDocument.URI, text, off); ok {
 		return ts
 	}
+	if ms, ok := s.helperMemberCompletion(text, off); ok {
+		return ms
+	}
 	if fs, ok := s.fieldCompletion(p.TextDocument.URI, text, off); ok {
 		if fs == nil {
 			fs = items
@@ -432,6 +435,13 @@ func (s *lsp) at(p docPos) (*compInfo, *propInfo, int, int) {
 
 func (s *lsp) hover(p docPos) any {
 	if v, at, to, ok := s.setupHover(p.TextDocument.URI, s.docs[p.TextDocument.URI], posOffset(s.docs[p.TextDocument.URI], p.Position)); ok {
+		text := s.docs[p.TextDocument.URI]
+		return map[string]any{
+			"contents": map[string]any{"kind": "markdown", "value": v},
+			"range":    rng{offsetPos(text, at), offsetPos(text, to)},
+		}
+	}
+	if v, at, to, ok := s.helperHover(s.docs[p.TextDocument.URI], posOffset(s.docs[p.TextDocument.URI], p.Position)); ok {
 		text := s.docs[p.TextDocument.URI]
 		return map[string]any{
 			"contents": map[string]any{"kind": "markdown", "value": v},
