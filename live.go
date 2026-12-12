@@ -178,6 +178,7 @@ type Engine struct {
 	brokenMu  sync.Mutex
 	broken    map[string]error // pages that did not load, by name
 	scripts   *scriptBundle    // the component scripts, served under Prefix
+	colocated bool             // templates sit beside their structs (live.Files)
 }
 
 type pendingSession struct {
@@ -188,8 +189,8 @@ type pendingSession struct {
 
 // New parses the templates and returns an Engine.
 func New(cfg Config) (*Engine, error) {
-	if cfg.Templates == nil {
-		return nil, errors.New("live: Config.Templates is nil")
+	if cfg.Templates == nil && len(colocatedPackages()) == 0 {
+		return nil, errors.New("live: Config.Templates is nil, and no package has co-located templates (live.Files)")
 	}
 	if cfg.Prefix == "" {
 		cfg.Prefix = "/_live"
@@ -198,7 +199,7 @@ func New(cfg Config) (*Engine, error) {
 	if cfg.SessionTTL == 0 {
 		cfg.SessionTTL = time.Minute
 	}
-	e := &Engine{cfg: cfg}
+	e := &Engine{cfg: cfg, colocated: len(colocatedPackages()) > 0}
 	t, err := e.parse()
 	if err != nil {
 		return nil, err
@@ -213,7 +214,8 @@ func New(cfg Config) (*Engine, error) {
 }
 
 func (e *Engine) parse() (*template.Template, error) {
-	t, handlers, scripts, broken, err := loadTemplates(e.cfg.Templates, !e.cfg.NoTracking, e.cfg.Vite, funcOptions{funcs: e.cfg.Funcs, pure: e.cfg.PureFuncs, context: e.cfg.ContextFuncs, dev: e.cfg.Dev})
+	fsys, pkgs := templateFS(e.cfg.Templates, e.cfg.Dev)
+	t, handlers, scripts, broken, err := loadTemplates(fsys, !e.cfg.NoTracking, e.cfg.Vite, funcOptions{funcs: e.cfg.Funcs, pure: e.cfg.PureFuncs, context: e.cfg.ContextFuncs, dev: e.cfg.Dev, pkgs: pkgs})
 	if err != nil {
 		return nil, err
 	}
@@ -226,7 +228,7 @@ func (e *Engine) parse() (*template.Template, error) {
 	if e.cfg.Vite {
 		scripts = nil // the Vite plugin builds them
 	}
-	b, err := bundleScripts(e.cfg.Prefix, e.cfg.Templates, scripts)
+	b, err := bundleScripts(e.cfg.Prefix, fsys, scripts)
 	if err != nil {
 		return nil, fmt.Errorf("live: %w", err)
 	}
@@ -622,6 +624,11 @@ func (e *Engine) checkHandlers(page any) error {
 	t, err := e.templates()
 	if err != nil {
 		return err
+	}
+	if e.colocated {
+		if err := colocatedPage(page); err != nil {
+			return err
+		}
 	}
 	name := e.templateOf(t, page)
 	e.brokenMu.Lock()

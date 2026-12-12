@@ -137,6 +137,9 @@ func TestOverlayInTree(t *testing.T) {
 		// The project's own file of that name stays as it is.
 		"mine/zz_live_register.go": "package mine\n\n// hand-written\n",
 		"mine/mine.go":             "package mine\n\nimport live \"github.com/paulmanoni/laravel-go-liveview\"\n\ntype Mine struct{ live.Component }\n",
+		// Templates beside a package's structs are registered with it.
+		"cards/card.go":   "package cards\n\nimport live \"github.com/paulmanoni/laravel-go-liveview\"\n\ntype Card struct{ live.Component }\n\nvar _ = live.Register[Card]()\n",
+		"cards/card.html": "<div>card</div>\n",
 	})
 	for _, v := range []string{"GOCACHE", "GOMODCACHE"} {
 		out, _ := exec.Command("go", "env", v).Output()
@@ -156,6 +159,16 @@ func TestOverlayInTree(t *testing.T) {
 	gen, err := os.ReadFile(filepath.Join(root, "zz_live_register.go"))
 	if err != nil || !strings.Contains(string(gen), "_live.Register[Button]()") {
 		t.Fatalf("main's file: %s %v", gen, err)
+	}
+	cards, err := os.ReadFile(filepath.Join(root, "cards", "zz_live_register.go"))
+	if err != nil || !strings.Contains(string(cards), "//go:embed *.html") || !strings.Contains(string(cards), "_live.Files(_liveFiles)") || strings.Contains(string(cards), "Register[Card]") {
+		t.Fatalf("cards' file: %s %v", cards, err)
+	}
+	vet := exec.Command("go", "vet", "./cards")
+	vet.Dir = root
+	vet.Env = append(os.Environ(), "GOWORK=off", "GOFLAGS=-mod=mod")
+	if out, err := vet.CombinedOutput(); err != nil {
+		t.Fatalf("go vet ./cards: %v\n%s", err, out)
 	}
 	if mine, _ := os.ReadFile(filepath.Join(root, "mine", "zz_live_register.go")); string(mine) != "package mine\n\n// hand-written\n" {
 		t.Fatalf("overwrote the project's file: %s", mine)

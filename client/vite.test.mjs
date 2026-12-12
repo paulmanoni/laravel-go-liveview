@@ -95,6 +95,16 @@ check(loaded.code === "export default null;\n", "loads a script module");
 const fromFile = componentModule(`<canvas></canvas>\n<script setup src="./chart.ts"></script>\n<script>const a = 1;</script>`).code;
 check(fromFile === 'const a = 1;\nexport { default } from "./chart.ts";\n', "setup src re-exports the file");
 
+// Co-located: a template beside Go files, anywhere in the app.
+fs.mkdirSync(path.join(root, "handlers/pages"), { recursive: true });
+fs.mkdirSync(path.join(root, "notes"), { recursive: true });
+fs.writeFileSync(path.join(root, "handlers/pages/dashboard.go"), "package pages\n");
+fs.writeFileSync(path.join(root, "handlers/pages/dashboard.html"), "<div><script setup>import Chart from \"../../islands/chart.vue\"\nconsole.log(1)</script></div>");
+fs.writeFileSync(path.join(root, "notes/readme.html"), "<div><script setup>console.log(2)</script></div>");
+const colo = findComponents(root, path.join(root, "templates"), true);
+check(colo.length === 1 && colo[0].tag === "dashboard" && colo[0].script, "finds a template beside Go files");
+check(colo[0].islands[0] === path.join(root, "islands/chart.vue"), "resolves its islands from its folder");
+
 fs.rmSync(root, { recursive: true });
 console.log(failed ? `${failed} failed` : "ok");
 process.exit(failed ? 1 : 0);

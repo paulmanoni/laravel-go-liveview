@@ -141,6 +141,52 @@ var _ = live.Register[Button]() // optional with the live command
   did-you-mean. That covers a tag without its import, an unused import,
   unknown props and slots, and missing required props.
 
+### Beside the struct
+
+Put each template beside the Go file that declares its struct, in any
+folder. Pages are components too: embed `live.Component` for a page
+without events of its own, `live.LiveComponent` for one with them.
+
+```
+handlers/pages/admin/dashboard.go     type Dashboard struct{ live.LiveComponent … }
+handlers/pages/admin/dashboard.html
+handlers/components/empty_state.go    type EmptyState struct{ live.Component … }
+handlers/components/empty_state.html
+```
+
+```html
+<!-- handlers/pages/admin/dashboard.html -->
+<script setup>
+  import EmptyState from "../../components/empty_state"
+</script>
+```
+
+The live command (`laravel live:dev`, `live:build`) writes each package's
+registration, which hands its templates over with `live.Files`:
+
+```go
+//go:embed *.html
+var _liveFiles embed.FS
+
+var _ = live.Files(_liveFiles)
+```
+
+Once one package does, the app is co-located, and strictly. Loading the
+templates fails, naming both paths, when:
+
+- an `.html` beside Go files has no struct of its name in that package;
+- a component's template is in another folder, or in `Config.Templates`;
+- a component has no template beside it;
+- a page passed to `Page` doesn't embed `live.Component` or
+  `live.LiveComponent`, or names another template with `Template()`.
+
+`Config.Templates` then holds only what isn't a component, such as the
+document the framework's views use. Relative imports work across
+folders; `@/` is still `Config.Templates`. In `Config.Dev` the templates
+are read from their folders, so an edit shows without a rebuild. Names
+stay unique across the app: two structs named `Dashboard` are an error,
+whatever their folders.
+
 ## Live components
 
 Embed `live.LiveComponent` instead, and the component keeps its own state

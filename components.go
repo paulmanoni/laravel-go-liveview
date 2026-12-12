@@ -79,6 +79,7 @@ func loadTemplates(fsys fs.FS, tracking, vite bool, fo funcOptions) (*template.T
 		defs           string // a component's {{define}}s, kept out of its own template
 		script         *componentScript
 		names          map[string]string // internal tag → the file's name for it
+		copy           bool              // a co-located component's page
 	}
 	var files []file
 	var scripts []*componentScript
@@ -90,6 +91,7 @@ func loadTemplates(fsys fs.FS, tracking, vite bool, fo funcOptions) (*template.T
 	var pages []string
 	pageAt := map[string]string{} // base name → path
 	islands := map[string]*islandFile{}
+	copies := map[string]bool{} // co-located components, parsed as pages too
 	if err := fs.WalkDir(fsys, ".", func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -111,7 +113,21 @@ func loadTemplates(fsys fs.FS, tracking, vite bool, fo funcOptions) (*template.T
 		}
 		// Folders only organize: the tag is the file's base name.
 		tag := strings.ReplaceAll(strings.TrimSuffix(path.Base(p), ".html"), "_", "-")
-		_, ok := comps[tag]
+		ct, ok := comps[tag]
+		if len(fo.pkgs) > 0 {
+			if err := checkColocated(p, tag, ct, fo.pkgs); err != nil {
+				return err
+			}
+			if mountOf(p, fo.pkgs) != "" && ok && !ct.layout {
+				// A page is a component too: Engine.Page renders it.
+				if prev, dup := pageAt[path.Base(p)]; dup {
+					return fmt.Errorf("%s and %s are both the page %s; rename one", prev, p, strings.TrimSuffix(path.Base(p), ".html"))
+				}
+				pageAt[path.Base(p)] = p
+				pages = append(pages, p)
+				copies[p] = true
+			}
+		}
 		inComponents := strings.HasPrefix(p, "components/") || strings.Contains(p, "/components/")
 		switch {
 		case !ok && !inComponents:
@@ -131,6 +147,9 @@ func loadTemplates(fsys fs.FS, tracking, vite bool, fo funcOptions) (*template.T
 		r.paths[tag], r.files[p] = p, tag
 		return nil
 	}); err != nil {
+		return nil, nil, nil, nil, fmt.Errorf("live: %w", err)
+	}
+	if err := checkPlaced(comps, r.paths, fo.pkgs); err != nil {
 		return nil, nil, nil, nil, fmt.Errorf("live: %w", err)
 	}
 	tags := make([]string, 0, len(r.paths))
@@ -157,7 +176,7 @@ func loadTemplates(fsys fs.FS, tracking, vite bool, fo funcOptions) (*template.T
 			script.setup = string(b)
 		}
 		text, defs := splitDefines(text)
-		files = append(files, file{p, text, tag, defs, script, names})
+		files = append(files, file{p, text, tag, defs, script, names, false})
 		files2[tag] = &componentFile{ct: comps[tag]}
 	}
 	// Find each component's root element first: call sites check extra
@@ -214,10 +233,14 @@ func loadTemplates(fsys fs.FS, tracking, vite bool, fo funcOptions) (*template.T
 			continue
 		}
 		text, _, names, err := extractScripts(p, "", string(src), r)
+		if err != nil && copies[p] {
+			broken[pageName(p)] = fmt.Errorf("live: %w", err) // said when used as a page
+			continue
+		}
 		if err != nil {
 			return nil, nil, nil, nil, fmt.Errorf("live: %w", err)
 		}
-		files = append(files, file{name: p, src: text, names: names})
+		files = append(files, file{name: p, src: text, names: names, copy: copies[p]})
 	}
 	sort.Slice(files, func(i, j int) bool { return files[i].name < files[j].name })
 
@@ -226,7 +249,7 @@ func loadTemplates(fsys fs.FS, tracking, vite bool, fo funcOptions) (*template.T
 		// A page that imports components is live's; another's errors
 		// wait until it is used as a page.
 		fail := func(err error) error {
-			if f.tag != "" || len(f.names) > 0 {
+			if f.tag != "" || len(f.names) > 0 && !f.copy {
 				return err
 			}
 			broken[pageName(f.name)] = err
@@ -303,7 +326,7 @@ func loadTemplates(fsys fs.FS, tracking, vite bool, fo funcOptions) (*template.T
 			}
 			continue
 		}
-		if f.tag == "" && (!hasDefine(f.src) || name != f.name) {
+		if f.tag == "" && !f.copy && (!hasDefine(f.src) || name != f.name) {
 			pagesParsed = append(pagesParsed, f.name)
 		}
 	}

@@ -63,6 +63,7 @@ type unit struct {
 	dir, pkg string
 	test     bool
 	types    []string
+	html     bool // its folder's templates are registered here (live.Files)
 }
 
 // refresh rescans the module and brings the overlay up to date. It
@@ -135,7 +136,12 @@ func source(u unit, inTree bool) []byte {
 	if inTree {
 		where = "\n// laravel live:dev and live:build keep it current; commit it, so any build registers the components."
 	}
-	fmt.Fprintf(&b, "%s%s\n\npackage %s\n\nimport _live %q\n\nvar (\n", generatedHeader, where, u.pkg, livePath)
+	if u.html {
+		fmt.Fprintf(&b, "%s%s\n\npackage %s\n\nimport (\n\t\"embed\"\n\n\t_live %q\n)\n\n", generatedHeader, where, u.pkg, livePath)
+		b.WriteString("// The templates beside this package's components.\n//\n//go:embed *.html\nvar _liveFiles embed.FS\n\nvar (\n\t_ = _live.Files(_liveFiles)\n")
+	} else {
+		fmt.Fprintf(&b, "%s%s\n\npackage %s\n\nimport _live %q\n\nvar (\n", generatedHeader, where, u.pkg, livePath)
+	}
 	for _, t := range u.types {
 		fmt.Fprintf(&b, "\t_ = _live.Register[%s]()\n", t)
 	}
@@ -221,7 +227,7 @@ func scan(root string) ([]unit, error) {
 			return nil
 		}
 		types, registered, pkg, err := components(p)
-		if err != nil || len(types) == 0 && len(registered) == 0 {
+		if err != nil || pkg == "" {
 			return nil // a file go itself would reject is go's to report
 		}
 		test := strings.HasSuffix(p, "_test.go")
@@ -280,13 +286,14 @@ func scan(root string) ([]unit, error) {
 	for _, k := range keys {
 		u := byKey[k]
 		id := u.dir + "\x00" + strings.TrimSuffix(u.pkg, "_test")
+		u.html = !u.test && !strings.HasSuffix(u.pkg, "_test") && !regs[id]["#files"] && hasHTML(u.dir)
 		var types []string
 		for _, t := range u.types {
 			if !strings.HasPrefix(t, "-") && !strings.HasPrefix(t, "?") && !regs[id][t] {
 				types = append(types, t)
 			}
 		}
-		if len(types) == 0 {
+		if len(types) == 0 && !u.html {
 			continue
 		}
 		sort.Strings(types)
@@ -354,6 +361,12 @@ func components(path string) (types, registered []string, pkg string, err error)
 	}
 	ast.Inspect(f, func(n ast.Node) bool {
 		switch n := n.(type) {
+		case *ast.CallExpr:
+			if sel, ok := n.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "Files" {
+				if x, ok := sel.X.(*ast.Ident); ok && x.Name == alias {
+					registered = append(registered, "#files")
+				}
+			}
 		case *ast.IndexExpr:
 			if sel, ok := n.X.(*ast.SelectorExpr); ok && sel.Sel.Name == "Register" {
 				if x, ok := sel.X.(*ast.Ident); ok && x.Name == alias {
@@ -366,4 +379,10 @@ func components(path string) (types, registered []string, pkg string, err error)
 		return true
 	})
 	return types, registered, f.Name.Name, nil
+}
+
+// hasHTML reports whether dir holds a template.
+func hasHTML(dir string) bool {
+	m, _ := filepath.Glob(filepath.Join(dir, "*.html"))
+	return len(m) > 0
 }
