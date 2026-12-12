@@ -1060,6 +1060,10 @@
     if (a.nodeType !== b.nodeType || a.nodeName !== b.nodeName) return false;
     if (a.nodeType !== 1) return true;
     if (b.id && a.id !== b.id) return false;
+    // An island or a script's root pairs only with the same one: another
+    // element in its place is a new mount, not new props.
+    if (a.getAttribute("data-lv-island") !== b.getAttribute("data-lv-island")) return false;
+    if (a.getAttribute("data-lv-setup") !== b.getAttribute("data-lv-setup")) return false;
     // A live root pairs only with its own session's.
     return !(a.hasAttribute("data-lv-root") || b.hasAttribute("data-lv-root")) || a.getAttribute("data-lv-session") === b.getAttribute("data-lv-session");
   }
