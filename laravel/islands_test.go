@@ -25,10 +25,14 @@ func TestIslandAssets(t *testing.T) {
 	if got := a.files("Nope"); got != nil {
 		t.Fatalf("an unknown island: %v", got)
 	}
-	// The dev server serves the sources: nothing to preload.
-	os.WriteFile("public/hot", []byte("http://localhost:5173"), 0o644)
+	// The dev server serves the sources: the plugin's map names them.
+	os.WriteFile("public/hot", []byte("http://localhost:5173\n"), 0o644)
 	if got := a.files("Crud"); got != nil {
-		t.Fatalf("with the dev server: %v", got)
+		t.Fatalf("with the dev server, before the plugin's map: %v", got)
+	}
+	os.WriteFile("public/live-islands.json", []byte(`{"Crud": "/resources/js/islands/Crud.vue"}`), 0o644)
+	if got, want := a.files("Crud"), []string{"http://localhost:5173/resources/js/islands/Crud.vue"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("with the dev server: got %v, want %v", got, want)
 	}
 }
 

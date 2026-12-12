@@ -120,6 +120,7 @@
       syncBinds(root);
       settle(root, msg.ref);
       mountIslands(root);
+      releaseParked();
       updateSetups(root, changed);
       mountSetups(root);
     });
@@ -645,9 +646,21 @@
     inst.gone = true;
   }
 
+  // A navigation holds removed islands for a while: the new page may show
+  // the same island once its <Suspense> content arrives.
+  const holdFor = 10000;
+  let holdUntil = 0;
+
   // unpark destroys the parked islands no page took.
   function unpark() {
+    holdUntil = 0;
     for (const p of parked.splice(0)) destroyIsland(p.inst);
+  }
+
+  // releaseParked unparks once the page shows no <Suspense> fallback, or the hold
+  // is over.
+  function releaseParked() {
+    if (parked.length && (Date.now() >= holdUntil || !document.querySelector("lv-fallback"))) unpark();
   }
 
   // adopt puts a mounted island of the same name in el's place: the
@@ -728,7 +741,9 @@
         if (held) requestAnimationFrame(() => el.style.removeProperty("min-height"));
       });
     }
-    for (const g of gone) destroyIsland(g.inst);
+    // During a navigation, the next page may show them yet.
+    if (Date.now() < holdUntil) parked.push(...gone);
+    else for (const g of gone) destroyIsland(g.inst);
   }
 
   // mountSetups runs <script setup> for each new data-lv-setup element,
@@ -1063,6 +1078,8 @@
     }
     if (!how.pop) remember();
     rememberHeights();
+    holdUntil = Date.now() + holdFor;
+    setTimeout(releaseParked, holdFor);
     for (const r of [...roots]) {
       if (patch && r === held) continue;
       setupCalls(r, "destroy");
@@ -1108,7 +1125,7 @@
     if (patch) held.lvReceive(patch);
     progress(false);
     boot();
-    unpark();
+    releaseParked();
     const target = final.hash && document.getElementById(decodeURIComponent(final.hash.slice(1)));
     if (how.pop && how.scroll != null) scrollTo(0, how.scroll);
     else if (target) target.scrollIntoView();

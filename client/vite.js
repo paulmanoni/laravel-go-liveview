@@ -224,6 +224,17 @@ function isColocated(file) {
   }
 }
 
+// islandMap is every island's source as the dev server serves it, by
+// name: {"Crud": "/resources/js/islands/Crud.vue"}. The server preloads
+// them in dev from public/live-islands.json, which the plugin writes.
+export function islandMap(files, components, root) {
+  const out = {};
+  const all = [...files];
+  for (const c of components) all.push(...c.islands);
+  for (const file of all) out[islandName(file)] = "/" + slash(path.relative(root, file));
+  return out;
+}
+
 export default function live(options = {}) {
   const entry = options.entry || /resources[\\/]js[\\/]app\.(js|ts|jsx|tsx)$/;
   let dir, views, root;
@@ -254,9 +265,29 @@ export default function live(options = {}) {
       // template edit, which may add a script or an import.
       server.watcher.add(dir);
       server.watcher.add(views);
+      // The islands' sources, for the server's preload links in dev.
+      const mapFile = path.resolve(root, options.public || "public", "live-islands.json");
+      const writeMap = () => {
+        try {
+          fs.mkdirSync(path.dirname(mapFile), { recursive: true });
+          const map = islandMap(findIslands(dir), [...findComponents(views), ...findComponents(root, views, true)], root);
+          fs.writeFileSync(mapFile, JSON.stringify(map, null, 2) + "\n");
+        } catch (e) {
+          server.config.logger.warn("live: " + mapFile + ": " + e.message);
+        }
+      };
+      writeMap();
+      const removeMap = () => {
+        try {
+          fs.rmSync(mapFile, { force: true });
+        } catch {}
+      };
+      server.httpServer?.once("close", removeMap);
+      process.once("exit", removeMap);
       const invalidate = () => {
         const mod = server.moduleGraph.getModuleById("\0" + VIRTUAL);
         if (mod) server.moduleGraph.invalidateModule(mod);
+        writeMap();
       };
       const changed = (file) => {
         const abs = path.resolve(file);
