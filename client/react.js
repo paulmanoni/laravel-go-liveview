@@ -9,7 +9,10 @@
 // A bound prop works like a controlled input: bind:stars gives the
 // component stars and onStarsChange(value), which writes the live field.
 // Event props arrive as functions (@submit is onSubmit).
-export function reactIsland({ createElement, createRoot }, component) {
+//
+// With flushSync (from react-dom), the first render is synchronous, so the
+// fallback and the component swap in one frame.
+export function reactIsland({ createElement, createRoot, flushSync }, component) {
   return (el, props, live) => {
     const bound = JSON.parse(el.getAttribute("data-lv-bind") || "{}");
     const root = createRoot(el);
@@ -25,7 +28,8 @@ export function reactIsland({ createElement, createRoot }, component) {
       }
       root.render(createElement(component, p));
     };
-    render();
+    if (flushSync) flushSync(render);
+    else render();
     return {
       update(next) {
         current = next;

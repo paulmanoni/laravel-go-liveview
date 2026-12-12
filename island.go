@@ -37,6 +37,41 @@ func island(name string, kv ...any) (template.HTML, error) {
 	return open + "</div>", nil
 }
 
+// islandFuncs are island and lvIsland, each writing the preload links
+// of the island's files first.
+func islandFuncs(assets func(string) []string) template.FuncMap {
+	pre := func(name string, out template.HTML, err error) (template.HTML, error) {
+		if err != nil {
+			return "", err
+		}
+		return preloadLinks(assets(name)) + out, nil
+	}
+	return template.FuncMap{
+		"island": func(name string, kv ...any) (template.HTML, error) {
+			out, err := island(name, kv...)
+			return pre(name, out, err)
+		},
+		"lvIsland": func(name string, kv ...any) (template.HTML, error) {
+			out, err := islandOpen(name, kv...)
+			return pre(name, out, err)
+		},
+	}
+}
+
+// preloadLinks fetch an island's files ahead: modules, and stylesheets.
+func preloadLinks(urls []string) template.HTML {
+	var sb strings.Builder
+	for _, u := range urls {
+		u = template.HTMLEscapeString(u)
+		if strings.HasSuffix(strings.SplitN(u, "?", 2)[0], ".css") {
+			sb.WriteString(`<link rel="preload" as="style" href="` + u + `">`)
+		} else {
+			sb.WriteString(`<link rel="modulepreload" href="` + u + `">`)
+		}
+	}
+	return template.HTML(sb.String())
+}
+
 // islandOpen is an island's opening tag: <island:x>fallback</island:x>
 // writes the fallback the server renders until the island mounts, then
 // </div>. $load, $class and $style are the tag's own attributes.

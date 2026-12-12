@@ -102,6 +102,12 @@ type Config struct {
 	// doesn't serve them itself.
 	Vite bool
 
+	// IslandAssets are the files an island loads, for the
+	// <link rel="modulepreload"> written before it: the browser then
+	// fetches its code with the page, not once the app's script runs.
+	// livelaravel reads them from the Vite manifest.
+	IslandAssets func(name string) []string
+
 	// Owner names who a request comes from, such as a session id plus a
 	// user id. A page's socket joins only from a request with the same
 	// owner as the request that rendered it. Nil accepts any owner.
@@ -219,7 +225,7 @@ func New(cfg Config) (*Engine, error) {
 
 func (e *Engine) parse() (*template.Template, error) {
 	fsys, pkgs := templateFS(e.cfg.Templates, e.cfg.Dev)
-	t, handlers, scripts, broken, err := loadTemplates(fsys, !e.cfg.NoTracking, e.cfg.Vite, funcOptions{funcs: e.cfg.Funcs, pure: e.cfg.PureFuncs, context: e.cfg.ContextFuncs, dev: e.cfg.Dev, pkgs: pkgs, deferNames: e.pageDeferNames()})
+	t, handlers, scripts, broken, err := loadTemplates(fsys, !e.cfg.NoTracking, e.cfg.Vite, funcOptions{funcs: e.cfg.Funcs, pure: e.cfg.PureFuncs, context: e.cfg.ContextFuncs, dev: e.cfg.Dev, pkgs: pkgs, deferNames: e.pageDeferNames(), islandAssets: e.cfg.IslandAssets})
 	if err != nil {
 		return nil, err
 	}

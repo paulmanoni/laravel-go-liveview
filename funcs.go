@@ -21,6 +21,8 @@ type funcOptions struct {
 	// deferNames are the pages' deferred methods, beside the
 	// registered components'.
 	deferNames map[string]bool
+	// islandAssets is Config.IslandAssets.
+	islandAssets func(name string) []string
 }
 
 // names are the pure functions and the context ones, leaving out what

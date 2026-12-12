@@ -223,6 +223,10 @@ React and Vue components work as islands. With the
 <StarRating :value=".Rating" @rate="Rate" />
 ```
 
+An island's code is preloaded with the page, a navigation keeps an island
+the next page also shows, and an island holds its last height until it
+mounts, so pages don't flicker.
+
 ## In a go.laravel.com app
 
 ```sh

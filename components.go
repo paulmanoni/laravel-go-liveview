@@ -67,6 +67,9 @@ func loadTemplates(fsys fs.FS, tracking, vite bool, fo funcOptions) (*template.T
 		}
 		return template.HTML(`<pre class="dump">` + template.HTMLEscapeString(fmt.Sprintf("%#v", v)) + `</pre>`)
 	}})
+	if fo.islandAssets != nil {
+		t = t.Funcs(islandFuncs(fo.islandAssets))
+	}
 	pure, ctxNames := fo.names()
 	t = t.Funcs(fo.pure)
 	if fo.context != nil {
