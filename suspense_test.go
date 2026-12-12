@@ -51,7 +51,7 @@ func TestSuspense(t *testing.T) {
 		"components/slow_tile.html": {Data: []byte(`<b>{{.N}}</b>`)},
 		"components/bad_tile.html":  {Data: []byte(`<b>bad</b>`)},
 		"susp_page.html": {Data: []byte(`<script setup>import SlowTile from "./components/slow_tile"; import BadTile from "./components/bad_tile"</script>
-<div><Suspense>
+<div><p>{{.Total}}</p><Suspense>
   <SlowTile />
   <slot:fallback><i>wait</i></slot:fallback>
 </Suspense><Suspense><BadTile /><slot:fallback><i>wait2</i></slot:fallback><slot:error><em>failed</em></slot:error></Suspense>
@@ -73,7 +73,7 @@ func TestSuspense(t *testing.T) {
 	}
 	body, _ := io.ReadAll(res.Body)
 	res.Body.Close()
-	if !strings.Contains(string(body), "<i>wait</i>") || strings.Contains(string(body), "<b>") || slowTileInits.Load() != 0 {
+	if !strings.Contains(string(body), "<p>T42</p>") || !strings.Contains(string(body), "<i>wait</i>") || strings.Contains(string(body), "<b>") || slowTileInits.Load() != 0 {
 		t.Fatalf("first paint shows the fallback, and runs no Init (%d): %s", slowTileInits.Load(), body)
 	}
 	sid := regexp.MustCompile(`data-lv-session="([^"]+)"`).FindSubmatch(body)[1]
