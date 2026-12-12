@@ -88,13 +88,39 @@ type Card struct {
 - Import by path without `.html`, relative or from the templates root
   (`@/components/card`). The name is the struct's.
 - `:title` is a Go template expression; `title="…"` is a string.
-- `Children` gets the tag's content, and other attributes land on the
-  root element.
+- `Children` gets the tag's content, other `live.Node` fields are named
+  slots (`<slot:footer>`, or `<x-slot:footer>`), and other attributes land
+  on the root element.
 
-Templates can also sit beside their structs, in any folder, pages
-included: `dashboard.go` and `dashboard.html` side by side. The live
-command registers them, and the library then holds every component to it
-([reference](docs/reference.md#beside-the-struct)).
+### Beside the struct
+
+Put each template beside the Go file that declares it, in any folder.
+Pages are components too: embed `live.Component` for a stateless page and
+`live.LiveComponent` for one with events.
+
+```
+handlers/pages/admin/dashboard.go       type Dashboard struct{ live.LiveComponent … }
+handlers/pages/admin/dashboard.html
+handlers/components/empty_state.go      type EmptyState struct{ live.Component … }
+handlers/components/empty_state.html
+```
+
+```html
+<!-- handlers/pages/admin/dashboard.html -->
+<script setup>
+  import EmptyState from "../../components/empty_state"
+</script>
+```
+
+The live command registers each package's templates (`//go:embed *.html`
+and `live.Files`). From then on the library is strict. Loading fails,
+naming both paths, when:
+
+- an `.html` has no struct of its name beside it;
+- a component's template is somewhere else;
+- a page isn't a component.
+
+See the [reference](docs/reference.md#beside-the-struct).
 
 Embed `live.LiveComponent` instead, and the component keeps its own state
 and handles its own events:
@@ -133,6 +159,30 @@ type Layout struct {
 
 With several layouts, a page names its own:
 `func (*Dashboard) Layout() string { return "AdminLayout" }`.
+
+## Loading after the first paint
+
+`<Suspense>` is built in. It shows its fallback on the first paint, then
+its content once the browser joins, so the components inside load their
+data in `Init` without holding up the page. If the content fails, the
+error slot shows instead.
+
+```html
+<Suspense>
+  <OrdersTable />
+  <slot:fallback><div class="skeleton"></div></slot:fallback>
+  <slot:error><p>Couldn't load the orders.</p></slot:error>
+</Suspense>
+```
+
+A method that returns `(string, error)` works anywhere in a template:
+`{{.Total}}` shows the string. Its error fails the render, or shows the
+error slot inside `<Suspense>`.
+
+A method that takes a context, `Stats(ctx context.Context) (Stats, error)`,
+is read the same way (`{{with .Stats}}`). The engine loads it once per
+session, after the join inside `<Suspense>`, and `live.Reload(ctx, "Stats")`
+loads it again. See [deferred values](docs/reference.md#deferred-values).
 
 ## Streams
 
@@ -184,19 +234,35 @@ laravel.Options{Packages: []laravel.Package{livelaravel.New()}} // bootstrap/app
 livelaravel.Live("/counter", &live.Counter{})                     // routes/web.go
 ```
 
-Templates live in `resources/views`, each `.html` beside its `.go` struct,
-and have the framework's view helpers (`route`, `csrfField`, `old`, `can`, `upper`, …).
-`laravel live:dev` runs the app and registers your components for you;
-`laravel live:build` builds it the same way.
+Pages, layouts and components keep their `.html` beside their `.go`
+struct (see [Beside the struct](#beside-the-struct)). `resources/views`
+holds what isn't a component, such as the document the framework's views
+use. Templates have the framework's view helpers. Live pages and plain
+views share them. `route … false` gives a relative URL, and `can` takes
+a permission name or a policy ability:
+
+```html
+<a href='{{route "orders.index" false}}'
+   {{if request.RouteIs "orders.*"}}aria-current="page"{{end}}>Orders</a>
+{{if can "orders.create"}}<button>New order</button>{{end}}
+{{with session "status"}}<p role="status">{{.}}</p>{{end}}
+{{user.Email}} · {{config.App.Name}} · {{shared "team"}}
+```
+
+`laravel live:dev` runs the app and registers your components and their
+templates for you. `laravel live:build` builds it the same way. Restart
+`live:dev` after upgrading the library, so the new generator writes the
+registration files.
 
 ## Tools
 
 - `go install github.com/paulmanoni/laravel-go-liveview/cmd/live@latest`
   gives `live dev`, which builds and restarts on save, and registers
   components without `live.Register` lines.
-- The VS Code extension in `editors/vscode` completes tags, props, fields
-  and handlers, and shows the startup errors as you type. Other editors
-  can run `live lsp`.
+- The VS Code extension in `editors/vscode` completes tags, props, fields,
+  handlers and helpers (`request.` lists `RouteIs`, `Is`, `URL`…). Hover
+  shows a helper's signature and docs. It also shows the startup errors
+  as you type. Other editors can run `live lsp`.
 
 ## Examples
 
