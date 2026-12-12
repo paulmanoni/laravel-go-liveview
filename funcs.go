@@ -76,6 +76,12 @@ func rewriteCalls(n parse.Node, names map[string]bool) {
 			rewriteCalls(c, names)
 		}
 	case *parse.ChainNode:
+		// {{user.Email}}: the function is called, then its field read.
+		if id, ok := n.Node.(*parse.IdentifierNode); ok && names[id.Ident] {
+			n.Node = &parse.PipeNode{NodeType: parse.NodePipe, Pos: id.Pos,
+				Cmds: []*parse.CommandNode{{NodeType: parse.NodeCommand, Pos: id.Pos, Args: ctxCall(id)}}}
+			return
+		}
 		rewriteCalls(n.Node, names)
 	case *parse.CommandNode:
 		for i, a := range n.Args {

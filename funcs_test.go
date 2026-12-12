@@ -22,7 +22,7 @@ func (p *fnPage) Add(ctx context.Context) error { p.N++; p.Names = append(p.Name
 
 func TestContextAndPureFuncs(t *testing.T) {
 	fsys := fstest.MapFS{
-		"fn.html": {Data: []byte(`<p>{{with user}}hi {{.}}{{else}}guest{{end}}|{{if and auth (can "edit")}}edit{{end}}|{{token}}|{{"x" | shout}}</p>
+		"fn.html": {Data: []byte(`<p>{{with user}}hi {{.}}{{else}}guest{{end}}|{{if and auth (can "edit")}}edit{{end}}|{{token}}|{{"x" | shout}}|{{me.Name}}</p>
 <ul>{{range .Names}}<li>{{shout .}}</li>{{end}}</ul>{{template "nav" .}}{{range .Names}}{{template "item" .}}{{end}}<button @click="Add">{{.N}}</button>
 {{define "nav"}}<nav>{{user}}</nav>{{end}}{{define "item"}}<i>{{user}}</i>{{end}}`)},
 	}
@@ -36,6 +36,7 @@ func TestContextAndPureFuncs(t *testing.T) {
 				"auth":  func() bool { return u != "" },
 				"can":   func(ability string) (bool, error) { return u == "ann" && ability == "edit", nil },
 				"token": func() template.HTML { return template.HTML("<input name=_token value=" + u + "-t>") },
+				"me":    func() struct{ Name string } { return struct{ Name string }{u} },
 			}
 		},
 	})
@@ -50,7 +51,7 @@ func TestContextAndPureFuncs(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := stripMarkers(out)
-	for _, want := range []string{"<p>hi ann|edit|<input name=_token value=ann-t>|X</p>", "<li>BO</li>", "<nav>ann</nav>", "<i>ann</i>"} {
+	for _, want := range []string{"<p>hi ann|edit|<input name=_token value=ann-t>|X|ann</p>", "<li>BO</li>", "<nav>ann</nav>", "<i>ann</i>"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("missing %s in %s", want, got)
 		}
@@ -69,7 +70,7 @@ func TestContextAndPureFuncs(t *testing.T) {
 	// Funcs win over ContextFuncs and PureFuncs of the same name.
 	e2, err := New(Config{Templates: fsys, PureFuncs: template.FuncMap{"shout": strings.ToUpper},
 		ContextFuncs: func(context.Context) template.FuncMap {
-			return template.FuncMap{"user": func() any { return "ctx" }, "auth": func() bool { return true }, "can": func(string) bool { return false }, "token": func() string { return "" }}
+			return template.FuncMap{"user": func() any { return "ctx" }, "auth": func() bool { return true }, "can": func(string) bool { return false }, "token": func() string { return "" }, "me": func() struct{ Name string } { return struct{ Name string }{} }}
 		},
 		Funcs: template.FuncMap{"user": func() any { return "app" }}})
 	if err != nil {
