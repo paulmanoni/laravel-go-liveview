@@ -727,6 +727,8 @@ returned an error, or a method returned one. A method that returns
 The error is logged. Without an error slot, the page fails as it would
 without Suspense.
 
+- The fallback stays invisible for its first 200ms, keeping its space:
+  content that loads sooner replaces it without a flash of skeleton.
 - Slots are spelled `<slot:name>` or `<x-slot:name>`. Without a fallback,
   nothing shows until the join.
 - Suspense blocks nest, and a component's template can use them.

@@ -76,6 +76,9 @@ func TestSuspense(t *testing.T) {
 	if !strings.Contains(string(body), "<p>T42</p>") || !strings.Contains(string(body), "<i>wait</i>") || strings.Contains(string(body), "<b>") || slowTileInits.Load() != 0 {
 		t.Fatalf("first paint shows the fallback, and runs no Init (%d): %s", slowTileInits.Load(), body)
 	}
+	if !strings.Contains(string(body), fallbackOpen+"<i>wait</i></lv-fallback>") {
+		t.Fatalf("the fallback shows after a delay: %s", body)
+	}
 	sid := regexp.MustCompile(`data-lv-session="([^"]+)"`).FindSubmatch(body)[1]
 	ctx := context.Background()
 	c, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(srv.URL, "http")+"/_live/ws", nil)
