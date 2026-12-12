@@ -281,11 +281,18 @@ func (s *Session) navigate(ctx context.Context, page any, r *http.Request) (Patc
 	suspended := s.suspended.Swap(false)
 	s.js, s.emits = nil, nil
 	s.sh.deps = map[string]map[uint64]bool{} // nothing of the old page is kept by value
+	s.deferMu.Lock()
+	oldDeferred := s.deferred
+	s.deferred = nil
+	s.deferMu.Unlock()
 	trees, err := s.update(context.WithValue(ctx, sessionKey{}, s), "", nil)
 	if err != nil || s.e.transportFor(s) != s.tr {
 		s.page, s.comps, s.byCID, s.nextC, s.req, s.joined = old.page, old.comps, old.byCID, old.nextC, old.req, old.joined
 		s.sh.restore(old.snap)
 		s.suspended.Store(suspended)
+		s.deferMu.Lock()
+		s.deferred = oldDeferred
+		s.deferMu.Unlock()
 		return Patch{}, false
 	}
 	return s.stamp(Patch{Trees: trees, JS: s.js}), true

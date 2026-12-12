@@ -18,6 +18,9 @@ type funcOptions struct {
 	// their import paths; with any, every component sits beside its
 	// struct.
 	pkgs []*pkgFiles
+	// deferNames are the pages' deferred methods, beside the
+	// registered components'.
+	deferNames map[string]bool
 }
 
 // names are the pure functions and the context ones, leaving out what

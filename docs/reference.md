@@ -721,6 +721,49 @@ without Suspense.
 - Outside a live page, such as in a plain view, the content renders at
   once.
 
+### Deferred values
+
+A method that takes a `context.Context` and returns a value and an
+error is read in the template as a field. Inside `<Suspense>` it runs
+after the browser joins.
+
+```go
+func (p *Dashboard) Stats(ctx context.Context) (Stats, error) {
+	return loadStats(ctx, p.UserID)
+}
+```
+
+```html
+<Suspense>
+  {{with .Stats}}<p>{{.Users}} users</p>{{end}}
+  <slot:fallback><div class="skeleton"></div></slot:fallback>
+  <slot:error><p>Couldn't load the stats.</p></slot:error>
+</Suspense>
+```
+
+The value is loaded once per session and kept across events. To load it
+again, call `live.Reload` in a handler:
+
+```go
+func (p *Dashboard) Refresh(ctx context.Context) error {
+	live.Reload(ctx, "Stats") // no names: all of them
+	return nil
+}
+```
+
+- The page's deferred values load in parallel after the join. A
+  component's load when it renders.
+- An error shows the nearest error slot and isn't kept, so the next
+  render tries again. A panic is an error.
+- Outside `<Suspense>` the method runs during the render, so it delays
+  the first paint.
+- A stateless component's values are kept per place and props: other
+  props load them again.
+- Read it as `.Stats` or `$.Stats`; a value in a variable (`$p.Stats`)
+  isn't deferred.
+- The page must be one `Page` names, or a registered component. Methods
+  run concurrently, so they shouldn't write the struct.
+
 ## Component rules
 
 - `default:"…"` sets a prop's default, and `live:",required"` makes it
