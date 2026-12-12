@@ -63,7 +63,7 @@ type Package struct {
 	// viewFuncs are the app's Config.ContextFuncs, registered for its
 	// plain views too.
 	viewFuncs func(ctx context.Context) template.FuncMap
-	plans    sync.Map // reflect.Type -> []injection
+	plans     sync.Map // reflect.Type -> []injection
 }
 
 // New returns the package; Templates default to resources/views.

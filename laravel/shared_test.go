@@ -38,8 +38,9 @@ type Shared struct{ Qty int }
 
 func (s *Shared) Add(ctx context.Context) error { s.Qty++; return nil }
 
-// Values a middleware shares and the app's own helpers reach live
-// templates on every render, events included, and the app's plain views.
+// Values a middleware shares, the app's own helpers and the request
+// reach live templates on every render, events included, and the app's
+// plain views.
 func TestSharedAndAppHelpers(t *testing.T) {
 	visits.Store(0)
 	lv := livelaravel.New(livelaravel.Config{
@@ -58,8 +59,8 @@ func TestSharedAndAppHelpers(t *testing.T) {
 		Views:    os.DirFS("testdata/plain"),
 		Packages: []laravel.Package{lv},
 		Routes: laravel.Routes{Web: func(route *routing.Router, _ *config.Config) {
-			route.Middleware(web.MiddlewareFunc(share)).Get("/shared", livelaravel.Page(&Shared{}))
-			route.Middleware(web.MiddlewareFunc(share)).Get("/plain", func(r *web.Request) *web.Response { return web.View("visit", nil) })
+			route.Middleware(web.MiddlewareFunc(share)).Get("/shared", livelaravel.Page(&Shared{})).Name("shared.page")
+			route.Middleware(web.MiddlewareFunc(share)).Get("/plain", func(r *web.Request) *web.Response { return web.View("visit", nil) }).Name("plain.page")
 		}},
 	})
 	if err != nil {
@@ -72,7 +73,7 @@ func TestSharedAndAppHelpers(t *testing.T) {
 	client := &http.Client{Jar: jar}
 
 	body := get(t, client, srv.URL+"/shared")
-	if !strings.Contains(body, "<p>0|seen 1|visit 1</p>") {
+	if !strings.Contains(body, "<p>0|seen 1|visit 1|/shared|named|is|cannot</p>") {
 		t.Fatalf("first render: %s", body)
 	}
 	sid := regexp.MustCompile(`data-lv-session="([^"]+)"`).FindStringSubmatch(body)[1]
@@ -94,10 +95,10 @@ func TestSharedAndAppHelpers(t *testing.T) {
 		return fmt.Sprint(out[len(out)-1])
 	}
 	post(map[string]any{"t": "join", "s": sid})
-	if r := post(map[string]any{"t": "event", "ref": 1, "name": "Add"}); !strings.Contains(r, "seen 2") || !strings.Contains(r, "visit 2") {
+	if r := post(map[string]any{"t": "event", "ref": 1, "name": "Add"}); !strings.Contains(r, "seen 2") || !strings.Contains(r, "visit 2") || !strings.Contains(r, "named") {
 		t.Fatalf("event: %s", r)
 	}
-	if body := get(t, client, srv.URL+"/plain"); !strings.Contains(body, "<p>seen 3|visit 3</p>") {
+	if body := get(t, client, srv.URL+"/plain"); !strings.Contains(body, "<p>seen 3|visit 3|/plain|named|cannot</p>") {
 		t.Fatalf("plain view: %s", body)
 	}
 }

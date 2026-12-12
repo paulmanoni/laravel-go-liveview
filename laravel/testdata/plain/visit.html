@@ -1,1 +1,1 @@
-<p>{{shared "seen"}}|{{visit}}</p>
+<p>{{shared "seen"}}|{{visit}}|{{request.URL.Path}}|{{if request.RouteIs "plain.page"}}named{{end}}|{{if cannot "x"}}cannot{{end}}</p>
