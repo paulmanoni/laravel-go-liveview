@@ -91,6 +91,11 @@ type Card struct {
 - `Children` gets the tag's content, and other attributes land on the
   root element.
 
+Templates can also sit beside their structs, in any folder, pages
+included: `dashboard.go` and `dashboard.html` side by side. The live
+command registers them, and the library then holds every component to it
+([reference](docs/reference.md#beside-the-struct)).
+
 Embed `live.LiveComponent` instead, and the component keeps its own state
 and handles its own events:
 

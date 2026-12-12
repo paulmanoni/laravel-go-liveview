@@ -12,7 +12,8 @@
 // already loads with {{vite "resources/js/app.js"}}.
 //
 // It also builds component scripts (set live.Config{Vite: true}): each
-// .html template under views (resources/views) with a <script setup> or
+// .html template under views (resources/views), or beside Go files
+// anywhere in the app (co-located components, live.Files), with a <script setup> or
 // a plain <script> becomes a module of its own, fetched the first time a
 // page shows that component, where imports resolve like in any Vite
 // module and lang="ts" works. An island a setup script imports
@@ -173,9 +174,15 @@ export function componentModule(src, file, root) {
   return { code, lang: c.lang };
 }
 
+// besideGo reports whether a folder holds Go files: its templates are
+// the components declared beside them (live.Files).
+const besideGo = (entries) => entries.some((e) => e.isFile() && e.name.endsWith(".go") && !e.name.endsWith("_test.go"));
+const skipDirs = new Set(["node_modules", "vendor", "testdata", "public", "storage"]);
+
 // findComponents reads every template under dir for scripts and the
-// islands they import.
-export function findComponents(dir) {
+// islands they import. With colocated, it reads only the templates beside
+// Go files, as the server registers them; @/ is still from root.
+export function findComponents(dir, root = dir, colocated = false) {
   const out = [];
   const walk = (d) => {
     let entries = [];
@@ -184,14 +191,16 @@ export function findComponents(dir) {
     } catch {
       return;
     }
+    const beside = !colocated || besideGo(entries);
     for (const e of entries) {
       const p = path.join(d, e.name);
       if (e.isDirectory()) {
-        if (e.name !== "node_modules") walk(p);
+        if (e.name === "node_modules" || colocated && (skipDirs.has(e.name) || /^[._]/.test(e.name))) continue;
+        walk(p);
         continue;
       }
-      if (path.extname(e.name) !== ".html") continue;
-      const c = readComponent(fs.readFileSync(p, "utf8"), p, dir);
+      if (!beside || path.extname(e.name) !== ".html") continue;
+      const c = readComponent(fs.readFileSync(p, "utf8"), p, root);
       if (c.setup == null && c.setupSrc == null && c.plain == null && !c.islands.length) continue;
       out.push({
         file: p,
@@ -206,21 +215,31 @@ export function findComponents(dir) {
   return out.sort((a, b) => (a.file < b.file ? -1 : 1));
 }
 
+// isColocated reports whether a template sits beside Go files.
+function isColocated(file) {
+  try {
+    return besideGo(fs.readdirSync(path.dirname(file), { withFileTypes: true }));
+  } catch {
+    return false;
+  }
+}
+
 export default function live(options = {}) {
   const entry = options.entry || /resources[\\/]js[\\/]app\.(js|ts|jsx|tsx)$/;
-  let dir, views;
+  let dir, views, root;
   return {
     name: "laravel-go-liveview",
     configResolved(config) {
       dir = path.resolve(config.root, options.dir || "resources/views");
       views = path.resolve(config.root, options.views || "resources/views");
+      root = path.resolve(config.root);
     },
     resolveId(id) {
       if (id === VIRTUAL) return "\0" + VIRTUAL;
       if (id.includes(SCRIPT)) return id;
     },
     load(id) {
-      if (id === "\0" + VIRTUAL) return islandsModule(findIslands(dir), findComponents(views));
+      if (id === "\0" + VIRTUAL) return islandsModule(findIslands(dir), [...findComponents(views), ...findComponents(root, views, true)]);
       if (!id.includes(SCRIPT)) return;
       const file = id.slice(0, id.indexOf("?"));
       this.addWatchFile(file);
@@ -244,7 +263,7 @@ export default function live(options = {}) {
         if (kinds[path.extname(file)] && abs.startsWith(dir)) {
           invalidate();
           server.ws.send({ type: "full-reload" });
-        } else if (path.extname(file) === ".html" && abs.startsWith(views)) {
+        } else if (path.extname(file) === ".html" && (abs.startsWith(views) || isColocated(abs))) {
           invalidate();
           for (const m of server.moduleGraph.getModulesByFile(abs) || []) server.moduleGraph.invalidateModule(m);
           server.ws.send({ type: "full-reload" });
