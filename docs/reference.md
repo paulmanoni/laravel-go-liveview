@@ -701,6 +701,32 @@ func (p *Users) HandleParams(u *url.URL) { p.Page, _ = strconv.Atoi(u.Query().Ge
 - While a navigate takes over 150 ms, `<html>` has the `lv-navigating`
   class and a 2px `.lv-progress` bar shows.
 
+### Page transitions
+
+A navigation fades the page out and the next one in. Name another
+transition with `lv-transition`, on the page's top element or anything
+around it in the layout, and write its classes as for Vue's
+`<Transition>`:
+
+```html
+<main lv-transition="slide">…</main>
+
+<style>
+  .slide-enter-active, .slide-leave-active { transition: all .2s ease }
+  .slide-enter-from { opacity: 0; transform: translateX(16px) }
+  .slide-leave-to { opacity: 0; transform: translateX(-16px) }
+</style>
+```
+
+- The classes are `NAME-leave-from`, `-active`, `-to` on the old page while
+  the next one loads, then `NAME-enter-from`, `-active`, `-to` on the new.
+- JavaScript hooks instead of classes:
+  `Live.transition("slide", { leave(el, done) { … }, enter(el, done) { … } })`
+  (or return a promise).
+- `lv-transition="none"` turns it off. The default, `lv-page`, is off when
+  the user prefers reduced motion; restyle it with `.lv-page-enter-active`
+  and the rest.
+
 ## Loading after the first paint
 
 A page's `Connected(ctx)` runs once, when its browser joins, and what it

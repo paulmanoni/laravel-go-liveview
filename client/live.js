@@ -1052,10 +1052,81 @@
   // live page loading nothing this one doesn't; else it loads it in full.
   // The layout's nodes stay (a sidebar keeps its scroll, an input its
   // text); the live roots are swapped whole.
+  // Page transitions, as Vue's <Transition> spells them: a navigation's
+  // leave runs on the live roots while the next page loads, its enter on
+  // the roots it brings. The name is the nearest lv-transition attribute
+  // (on the page's top element, or around its root, in the layout):
+  // NAME-leave-from/active/to and NAME-enter-from/active/to classes, or
+  // Live.transition(NAME, {leave(el, done), enter(el, done)}) hooks.
+  // The default, lv-page, fades; lv-transition="none" turns it off.
+  const transitions = new Map();
+  Live.transition = (name, hooks) => transitions.set(name, hooks);
+  if (!document.getElementById("lv-transitions")) {
+    const style = document.createElement("style");
+    style.id = "lv-transitions";
+    style.textContent =
+      ".lv-page-enter-active,.lv-page-leave-active{transition:opacity .15s ease}" +
+      ".lv-page-enter-from,.lv-page-leave-to{opacity:0}";
+    (document.head || document.documentElement).appendChild(style);
+  }
+
+  function transitionName(el) {
+    const top = el.firstElementChild;
+    if (top && top.hasAttribute("lv-transition")) return top.getAttribute("lv-transition");
+    const around = el.closest("[lv-transition]");
+    return around ? around.getAttribute("lv-transition") : "lv-page";
+  }
+
+  // transitionMs is how long el's CSS transitions and animations run.
+  function transitionMs(el) {
+    const cs = getComputedStyle(el);
+    const ms = (v) => v.split(",").map((s) => parseFloat(s) * (s.trim().endsWith("ms") ? 1 : 1000) || 0);
+    const longest = (durations, delays) => Math.max(0, ...ms(durations).map((d, i) => d + (ms(delays)[i] || 0)));
+    return Math.max(longest(cs.transitionDuration, cs.transitionDelay), longest(cs.animationDuration, cs.animationDelay));
+  }
+
+  // transition runs el's leave or enter; it resolves when it is over. A
+  // leave stays at its -to classes until the enter that follows.
+  function transition(el, dir) {
+    const name = transitionName(el);
+    for (const c of el.lvTransition || []) el.classList.remove(c);
+    el.lvTransition = [];
+    if (!name || name === "none") return Promise.resolve();
+    if (name === "lv-page" && matchMedia("(prefers-reduced-motion: reduce)").matches) return Promise.resolve();
+    const hooks = transitions.get(name);
+    if (hooks) {
+      const fn = hooks[dir];
+      if (!fn) return Promise.resolve();
+      const run = fn.length >= 2 ? new Promise((done) => fn(el, done)) : Promise.resolve(fn(el));
+      return run.catch((e) => console.error("live: transition " + name, e));
+    }
+    const [from, active, to] = ["from", "active", "to"].map((s) => name + "-" + dir + "-" + s);
+    el.classList.add(from, active);
+    el.lvTransition = [from, active];
+    void el.offsetWidth; // the -from state applies before the change
+    return new Promise((done) => {
+      requestAnimationFrame(() => {
+        el.classList.remove(from);
+        el.classList.add(to);
+        el.lvTransition = [active, to];
+        setTimeout(() => {
+          el.classList.remove(active);
+          el.lvTransition = [to];
+          if (dir === "enter") {
+            el.classList.remove(to);
+            el.lvTransition = [];
+          }
+          done();
+        }, transitionMs(el));
+      });
+    });
+  }
+
   async function visit(u, how) {
     progress(true);
     const live = roots.filter((r) => r.isConnected);
     const held = live.length === 1 && live[0].lvJoined() ? live[0] : null;
+    const leaving = Promise.all(live.map((r) => transition(r, "leave")));
     let got;
     try {
       got = await fetchPage(u, held);
@@ -1076,6 +1147,7 @@
       progress(false);
       return location.assign(final.href);
     }
+    await leaving;
     if (!how.pop) remember();
     rememberHeights();
     holdUntil = Date.now() + holdFor;
@@ -1126,6 +1198,7 @@
     progress(false);
     boot();
     releaseParked();
+    for (const r of roots) if (r.isConnected) transition(r, "enter");
     const target = final.hash && document.getElementById(decodeURIComponent(final.hash.slice(1)));
     if (how.pop && how.scroll != null) scrollTo(0, how.scroll);
     else if (target) target.scrollIntoView();
