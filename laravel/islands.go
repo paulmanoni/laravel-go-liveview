@@ -13,13 +13,17 @@ import (
 
 // islandAssets are the built files each island loads, read from the
 // Vite manifest, for the preload links the engine writes before an
-// island. With the dev server running (public/hot) there are none.
+// island. With the dev server running (public/hot), it is the island's
+// source there, from the map the Vite plugin writes.
 type islandAssets struct {
 	public string
 
 	mu       sync.Mutex
 	modified time.Time
 	byName   map[string][]string
+	// dev is the dev server's island sources, by name.
+	devModified time.Time
+	dev         map[string]string
 }
 
 type manifestChunk struct {
@@ -31,8 +35,8 @@ type manifestChunk struct {
 var islandExt = map[string]bool{".vue": true, ".jsx": true, ".tsx": true}
 
 func (a *islandAssets) files(name string) []string {
-	if _, err := os.Stat(filepath.Join(a.public, "hot")); err == nil {
-		return nil
+	if hot, err := os.ReadFile(filepath.Join(a.public, "hot")); err == nil {
+		return a.devFiles(strings.TrimRight(strings.TrimSpace(string(hot)), "/"), name)
 	}
 	build := filepath.Join(a.public, "build")
 	p := filepath.Join(build, ".vite", "manifest.json")
@@ -59,6 +63,28 @@ func (a *islandAssets) files(name string) []string {
 		}
 	}
 	return a.byName[name]
+}
+
+// devFiles is the island's source on the dev server, from the map the
+// Vite plugin writes (public/live-islands.json).
+func (a *islandAssets) devFiles(hot, name string) []string {
+	p := filepath.Join(a.public, "live-islands.json")
+	info, err := os.Stat(p)
+	if err != nil {
+		return nil
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.dev == nil || !info.ModTime().Equal(a.devModified) {
+		a.dev, a.devModified = map[string]string{}, info.ModTime()
+		if raw, err := os.ReadFile(p); err == nil {
+			_ = json.Unmarshal(raw, &a.dev)
+		}
+	}
+	if src, ok := a.dev[name]; ok {
+		return []string{hot + src}
+	}
+	return nil
 }
 
 // assetURLs are key's file, its imports' and their stylesheets, as

@@ -2,7 +2,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import live, { islandName, findIslands, islandsModule, findComponents, componentModule } from "./vite.js";
+import live, { islandName, islandMap, findIslands, islandsModule, findComponents, componentModule } from "./vite.js";
 
 let failed = 0;
 const check = (ok, what) => {
@@ -106,5 +106,11 @@ check(colo.length === 1 && colo[0].tag === "dashboard" && colo[0].script, "finds
 check(colo[0].islands[0] === path.join(root, "islands/chart.vue"), "resolves its islands from its folder");
 
 fs.rmSync(root, { recursive: true });
+{
+  const root = "/app";
+  const map = islandMap(["/app/resources/js/islands/Crud.vue"], [{ islands: ["/app/handlers/pages/x/star_rating.jsx"] }], root);
+  check(map.Crud === "/resources/js/islands/Crud.vue" && map.StarRating === "/handlers/pages/x/star_rating.jsx", "the dev island map: " + JSON.stringify(map));
+}
+
 console.log(failed ? `${failed} failed` : "ok");
 process.exit(failed ? 1 : 0);

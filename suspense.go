@@ -52,6 +52,15 @@ func expandSuspense(src string) string {
 	})
 }
 
+// fallbackDelay is how long a fallback stays invisible: content that
+// arrives sooner replaces it without a flash.
+const fallbackDelay = "200ms"
+
+// fallbackOpen wraps a fallback, which shows after fallbackDelay. Its
+// boxes keep their space while hidden, so nothing moves when it shows.
+const fallbackOpen = `<lv-fallback><style>lv-fallback{display:contents}lv-fallback>*{animation:lv-fallback 0s ` + fallbackDelay +
+	` backwards}@keyframes lv-fallback{from,to{visibility:hidden}}</style>`
+
 // suspend renders a <Suspense>: its fallback until a browser joins,
 // then its content, or its error slot when the content fails.
 func (s *templateSet) suspend(f *frame, root, dot any, kv []any) (any, error) {
@@ -79,6 +88,9 @@ func (s *templateSet) suspend(f *frame, root, dot any, kv []any) (any, error) {
 	if r.s != nil && !r.s.joined {
 		r.s.suspended.Store(true)
 		sp.Children, err = run(slots["fallback"])
+		if sp.Children != "" {
+			sp.Children = fallbackOpen + sp.Children + "</lv-fallback>"
+		}
 	} else if sp.Children, err = run(slots[""]); err != nil && slots["error"] != "" {
 		log.Print(fmt.Errorf("live: <Suspense>: %w", err))
 		sp.Children, err = run(slots["error"])

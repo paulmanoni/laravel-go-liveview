@@ -388,11 +388,14 @@ Islands don't flicker:
 
 - Without a fallback, an island holds the height it last had on that page
   (kept for the browser session) until it mounts.
-- A navigation keeps an island the next page shows too: the same mounted
-  component hears the new page's props, instead of mounting again.
-- With `IslandAssets` set (livelaravel reads them from the Vite build), a
-  `<link rel="modulepreload">` before the island fetches its code with the
-  page. With the dev server running there are none.
+- A navigation keeps an island the next page shows too, also once its
+  `<Suspense>` content arrives: the same mounted component hears the new
+  page's props, instead of mounting again. So it must follow its props
+  (a Vue `watch`, not a value copied once into a `ref`).
+- With `IslandAssets` set, a `<link rel="modulepreload">` before the island
+  fetches its code with the page. livelaravel reads them from the Vite
+  build, or in dev from `public/live-islands.json`, which the Vite plugin
+  writes (add it to `.gitignore`).
 - A React island's first render is synchronous (the Vite plugin passes
   `flushSync`), so the fallback and the component swap in one frame.
 
@@ -727,6 +730,8 @@ returned an error, or a method returned one. A method that returns
 The error is logged. Without an error slot, the page fails as it would
 without Suspense.
 
+- The fallback stays invisible for its first 200ms, keeping its space:
+  content that loads sooner replaces it without a flash of skeleton.
 - Slots are spelled `<slot:name>` or `<x-slot:name>`. Without a fallback,
   nothing shows until the join.
 - Suspense blocks nest, and a component's template can use them.
