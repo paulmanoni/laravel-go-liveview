@@ -470,6 +470,9 @@ laravel live:dev
   you. There are no `live.Register` lines and no generated files. It also
   rebuilds when a `.go` file under `resources/` changes, and Ctrl+C stops
   both the dev server and your app.
+- It also runs `npm run dev` (Vite, for islands and component scripts)
+  when `package.json` has a `dev` script and no Vite dev server answers at
+  `public/hot`; Ctrl+C stops it too.
   Everything `laravel dev` starts (air, a queue worker) builds with the
   components registered, so `.air.toml` needs nothing.
 - In a module that requires vuka, whose `go` shim builds with an overlay
