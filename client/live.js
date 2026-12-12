@@ -21,6 +21,9 @@
   // a page shows it. data-lv-load says when: eager (default), visible or
   // idle. The element's server-rendered children show until it mounts.
   const registry = new Map();
+  // bodyServer is <body>'s children as the server sent them, so a visit
+  // keeps what scripts appended there since.
+  let bodyServer = null;
   const roots = [];
   const Live = (window.Live = window.Live || {});
   Live.island = (name, mount) => {
@@ -626,7 +629,8 @@
   function mountIslands(root) {
     for (const [el, inst] of root.lvIslands) {
       if (!root.contains(el)) {
-        if (inst.destroy) inst.destroy();
+        // A component that fails to unmount must not stop the new ones.
+        try { if (inst.destroy) inst.destroy(); } catch (e) { console.error("live: island", e); }
         inst.gone = true;
         root.lvIslands.delete(el);
       }
@@ -984,9 +988,10 @@
     }
     document.title = doc.title;
     const kept = new Set(document.body.querySelectorAll("script"));
+    const added = new Set(bodyServer ? [...document.body.childNodes].filter((n) => !bodyServer.has(n)) : []);
     if (patch) {
       // The root stays where the layout keeps it; its page changes below.
-      morph(document.body, document.adoptNode(doc.body), { lvIslands: new Map(), lvKeepValues: true, lvKeep: held });
+      morph(document.body, document.adoptNode(doc.body), { lvIslands: new Map(), lvKeepValues: true, lvKeep: held, lvBody: bodyServer });
       if (!held.isConnected) {
         const copy = document.querySelector('[data-lv-session="' + held.getAttribute("data-lv-session") + '"]');
         if (copy) copy.replaceWith(held);
@@ -996,7 +1001,7 @@
       // Roots swap whole: each becomes a slot while the layout morphs.
       for (const r of document.querySelectorAll("[data-lv-root]")) r.replaceWith(document.createElement("lv-slot"));
       for (const r of fresh) r.replaceWith(doc.createElement("lv-slot"));
-      morph(document.body, document.adoptNode(doc.body), { lvIslands: new Map(), lvKeepValues: true });
+      morph(document.body, document.adoptNode(doc.body), { lvIslands: new Map(), lvKeepValues: true, lvBody: bodyServer });
       const slots = [...document.querySelectorAll("lv-slot")];
       slots.forEach((s, i) => (fresh[i] ? s.replaceWith(document.adoptNode(fresh[i])) : s.remove()));
       for (const r of fresh.slice(slots.length)) document.body.appendChild(document.adoptNode(r));
@@ -1010,6 +1015,7 @@
       el.textContent = old.textContent;
       old.replaceWith(el);
     }
+    bodyServer = new WeakSet([...document.body.childNodes].filter((n) => !added.has(n)));
     layout = next || { key: "", text: null };
     here = final.href;
     if (!how.pop) {
@@ -1051,7 +1057,9 @@
     }
     while (cur) {
       const next = cur.nextSibling;
-      from.removeChild(cur);
+      // What scripts added to <body> (a dialog an island teleported there)
+      // stays: its owner removes it when it unmounts.
+      if (!(from === document.body && root.lvBody && !root.lvBody.has(cur))) from.removeChild(cur);
       cur = next;
     }
   }
@@ -1101,7 +1109,10 @@
     morphChildren(from, to, root);
   }
 
-  const boot = () => document.querySelectorAll("[data-lv-root]").forEach((r) => { if (!roots.includes(r)) start(r); });
+  const boot = () => {
+    if (!bodyServer && document.body) bodyServer = new WeakSet(document.body.childNodes);
+    document.querySelectorAll("[data-lv-root]").forEach((r) => { if (!roots.includes(r)) start(r); });
+  };
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", boot);
   else boot();
 })();
