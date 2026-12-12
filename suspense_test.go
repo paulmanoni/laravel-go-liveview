@@ -32,16 +32,31 @@ func (c *SlowTile) Init(ctx context.Context) error {
 
 var _ = Register[SlowTile]()
 
+// BadTile fails to load.
+type BadTile struct{ Component }
+
+func (c *BadTile) Init(ctx context.Context) error { return fmt.Errorf("no orders") }
+
+var _ = Register[BadTile]()
+
 type suspPage struct{}
+
+// Total and Broken return (string, error): the template shows the string,
+// and an error goes to the error slot.
+func (*suspPage) Total() (string, error)  { return "T42", nil }
+func (*suspPage) Broken() (string, error) { return "", fmt.Errorf("no total") }
 
 func TestSuspense(t *testing.T) {
 	e, err := New(Config{Templates: fstest.MapFS{
 		"components/slow_tile.html": {Data: []byte(`<b>{{.N}}</b>`)},
-		"susp_page.html": {Data: []byte(`<script setup>import SlowTile from "./components/slow_tile"</script>
+		"components/bad_tile.html":  {Data: []byte(`<b>bad</b>`)},
+		"susp_page.html": {Data: []byte(`<script setup>import SlowTile from "./components/slow_tile"; import BadTile from "./components/bad_tile"</script>
 <div><Suspense>
   <SlowTile />
-  <x-slot:fallback><i>wait</i></x-slot:fallback>
-</Suspense></div>`)},
+  <slot:fallback><i>wait</i></slot:fallback>
+</Suspense><Suspense><BadTile /><slot:fallback><i>wait2</i></slot:fallback><slot:error><em>failed</em></slot:error></Suspense>
+<Suspense><u>{{.Total}}</u><slot:error>never</slot:error></Suspense>
+<Suspense><s>{{.Broken}}</s><slot:error><em>no total</em></slot:error></Suspense></div>`)},
 	}})
 	if err != nil {
 		t.Fatal(err)
@@ -81,30 +96,14 @@ func TestSuspense(t *testing.T) {
 	if h := reply.Trees[0].HTML; h != nil {
 		got = *h
 	}
-	if !strings.Contains(got, "<b>7</b>") || strings.Contains(got, "wait") || slowTileInits.Load() == 0 {
+	if !strings.Contains(got, "<b>7</b>") || !strings.Contains(got, "<em>failed</em>") || !strings.Contains(got, "<u>T42</u>") || !strings.Contains(got, "<em>no total</em>") || strings.Contains(got, "<s>") || strings.Contains(got, "wait") || slowTileInits.Load() == 0 {
 		t.Fatalf("the content after the join (%d inits): %s", slowTileInits.Load(), got)
 	}
 }
 
 func TestExpandSuspense(t *testing.T) {
-	for _, c := range []struct{ in, want, err string }{
-		{`<Suspense><A /><x-slot:fallback>…</x-slot:fallback></Suspense>`, `{{if lvReady $}}<A />{{else}}…{{end}}`, ""},
-		{`<Suspense><x-slot:fallback>…</x-slot:fallback><A /></Suspense>`, `{{if lvReady $}}<A />{{else}}…{{end}}`, ""},
-		{`<Suspense><A /></Suspense>`, `{{if lvReady $}}<A />{{else}}{{end}}`, ""},
-		{`<Suspense><Suspense>x</Suspense></Suspense>`, `{{if lvReady $}}{{if lvReady $}}x{{else}}{{end}}{{else}}{{end}}`, ""},
-		{`<Suspense>x`, "", "never closed"},
-		{`<Suspense fallback="x">y</Suspense>`, "", "takes no attributes"},
-		{`x</Suspense>`, "", "closes no"},
-	} {
-		got, err := expandSuspense("p.html", c.in)
-		if c.err != "" {
-			if err == nil || !strings.Contains(err.Error(), c.err) {
-				t.Errorf("%s: err = %v, want %q", c.in, err, c.err)
-			}
-			continue
-		}
-		if err != nil || got != c.want {
-			t.Errorf("%s:\n got %q %v\nwant %q", c.in, got, err, c.want)
-		}
+	in := `<Suspense><A /><slot:fallback>…</slot:fallback></Suspense>`
+	if got, want := expandSuspense(in), `<x-suspense><A /><x-slot:fallback>…</x-slot:fallback></x-suspense>`; got != want {
+		t.Fatalf("got %q, want %q", got, want)
 	}
 }

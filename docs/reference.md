@@ -704,11 +704,18 @@ component loads its own data, and the page needs no `Loaded` flag.
 ```html
 <Suspense>
   <OrdersTable />
-  <x-slot:fallback><div class="skeleton"></div></x-slot:fallback>
+  <slot:fallback><div class="skeleton"></div></slot:fallback>
+  <slot:error><p>Couldn't load the orders.</p></slot:error>
 </Suspense>
 ```
 
-- The fallback slot comes first or last inside `<Suspense>`. Without one,
+If the content fails, the error slot shows instead: a component's `Init`
+returned an error, or a method returned one. A method that returns
+`(string, error)` shows its string (`{{.Total}}`) and fails on its error.
+The error is logged. Without an error slot, the page fails as it would
+without Suspense.
+
+- Slots are spelled `<slot:name>` or `<x-slot:name>`. Without a fallback,
   nothing shows until the join.
 - Suspense blocks nest, and a component's template can use them.
 - Outside a live page, such as in a plain view, the content renders at

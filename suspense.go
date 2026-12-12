@@ -1,97 +1,91 @@
 package live
 
 import (
+	"bytes"
 	"fmt"
+	"log"
+	"reflect"
 	"regexp"
 	"strings"
 )
 
-// <Suspense> shows a fallback until the browser joins, then its content:
-// the components inside render, and run their Init, only then.
+// Suspense is built in, so a template uses it without an import:
 //
 //	<Suspense>
 //	  <OrdersTable />
-//	  <x-slot:fallback><div class="skeleton"></div></x-slot:fallback>
+//	  <slot:fallback><div class="skeleton"></div></slot:fallback>
+//	  <slot:error><p>Couldn't load the orders.</p></slot:error>
 //	</Suspense>
 //
-// It is built in, so no import, and compiles to
-// {{if lvReady $}}content{{else}}fallback{{end}}.
+// The first paint shows the fallback. Once the browser joins, the page
+// renders again with the content, so the components inside run their
+// Init only then. If the content fails, the error slot shows instead.
+type suspense struct {
+	Component
+	Children Node
+	Fallback Node
+	Error    Node
+}
 
-var suspenseTag = regexp.MustCompile(`<(/?)Suspense\b([^>]*)>`)
-
-const (
-	fallbackOpen  = "<x-slot:fallback>"
-	fallbackClose = "</x-slot:fallback>"
+var (
+	suspenseT  = reflect.TypeFor[suspense]()
+	suspenseCT = func() *componentType {
+		ct, err := describe(suspenseT)
+		if err != nil {
+			panic(err)
+		}
+		return ct
+	}()
 )
 
-// expandSuspense rewrites the <Suspense> elements of a template.
-func expandSuspense(file, src string) (string, error) {
-	if !strings.Contains(src, "Suspense") {
-		return src, nil
+// suspenseTags spell the built-in's tags and slots as the compiler
+// reads them: <Suspense> is <x-suspense>, <slot:name> is <x-slot:name>.
+var suspenseTags = regexp.MustCompile(`<(/?)(Suspense\b|slot:)`)
+
+func expandSuspense(src string) string {
+	return suspenseTags.ReplaceAllStringFunc(src, func(m string) string {
+		sm := suspenseTags.FindStringSubmatch(m)
+		if sm[2] == "slot:" {
+			return "<" + sm[1] + "x-slot:"
+		}
+		return "<" + sm[1] + "x-suspense"
+	})
+}
+
+// suspend renders a <Suspense>: its fallback until a browser joins,
+// then its content, or its error slot when the content fails.
+func (s *templateSet) suspend(f *frame, root, dot any, kv []any) (any, error) {
+	r := f.r
+	slots := map[string]string{}
+	for i := 0; i+1 < len(kv); i += 2 {
+		if k, ok := kv[i].(string); ok && strings.HasPrefix(k, "$slot:") {
+			slots[strings.TrimPrefix(k, "$slot:")] = kv[i+1].(string)
+		}
 	}
-	var out strings.Builder
-	rest, at := src, 0
-	for {
-		m := suspenseTag.FindStringSubmatchIndex(rest)
-		if m == nil {
-			out.WriteString(rest)
-			return out.String(), nil
+	run := func(name string) (Node, error) {
+		if name == "" {
+			return "", nil
 		}
-		ln := line(src, at+m[0])
-		if rest[m[2]:m[3]] == "/" {
-			return "", fmt.Errorf("%s:%d: </Suspense> closes no <Suspense>", file, ln)
-		}
-		if attrs := strings.TrimSpace(rest[m[4]:m[5]]); attrs != "" {
-			if strings.HasSuffix(attrs, "/") {
-				return "", fmt.Errorf("%s:%d: <Suspense /> has nothing to wait for: put the content inside <Suspense>…</Suspense>", file, ln)
-			}
-			return "", fmt.Errorf("%s:%d: <Suspense> takes no attributes (%s); the fallback is <x-slot:fallback>", file, ln, attrs)
-		}
-		// The matching close, past nested ones.
-		depth, end, closeEnd := 1, -1, -1
-		for _, n := range suspenseTag.FindAllStringSubmatchIndex(rest[m[1]:], -1) {
-			if rest[m[1]+n[2]:m[1]+n[3]] == "/" {
-				depth--
-			} else {
-				depth++
-			}
-			if depth == 0 {
-				end, closeEnd = m[1]+n[0], m[1]+n[1]
-				break
-			}
-		}
-		if end < 0 {
-			return "", fmt.Errorf("%s:%d: <Suspense> is never closed", file, ln)
-		}
-		inner := rest[m[1]:end]
-		content, fallback := inner, ""
-		trimmed := strings.TrimSpace(inner)
-		switch {
-		case strings.HasPrefix(trimmed, fallbackOpen):
-			i := strings.Index(inner, fallbackOpen)
-			j := strings.Index(inner, fallbackClose)
-			if j < 0 {
-				return "", fmt.Errorf("%s:%d: <x-slot:fallback> is never closed", file, ln)
-			}
-			fallback, content = inner[i+len(fallbackOpen):j], inner[:i]+inner[j+len(fallbackClose):]
-		case strings.HasSuffix(trimmed, fallbackClose):
-			i := strings.LastIndex(inner, fallbackOpen)
-			j := strings.LastIndex(inner, fallbackClose)
-			if i < 0 {
-				return "", fmt.Errorf("%s:%d: </x-slot:fallback> closes no <x-slot:fallback>", file, ln)
-			}
-			fallback, content = inner[i+len(fallbackOpen):j], inner[:i]+inner[j+len(fallbackClose):]
-		}
-		content, err := expandSuspense(file, content)
-		if err != nil {
-			return "", err
-		}
-		if fallback, err = expandSuspense(file, fallback); err != nil {
-			return "", err
-		}
-		out.WriteString(rest[:m[0]])
-		out.WriteString("{{if lvReady $}}" + content + "{{else}}" + fallback + "{{end}}")
-		at += closeEnd
-		rest = rest[closeEnd:]
+		var buf bytes.Buffer
+		r.dots = append(r.dots, dot)
+		r.slotLive = append(r.slotLive, len(r.slotLive) > 0 && r.slotLive[len(r.slotLive)-1])
+		err := executeTo(s.t, &buf, name, root)
+		r.dots = r.dots[:len(r.dots)-1]
+		r.slotLive = r.slotLive[:len(r.slotLive)-1]
+		return Node(buf.String()), err
 	}
+	sp := &suspense{}
+	var err error
+	if r.s != nil && !r.s.joined {
+		r.s.suspended.Store(true)
+		sp.Children, err = run(slots["fallback"])
+	} else if sp.Children, err = run(slots[""]); err != nil && slots["error"] != "" {
+		log.Print(fmt.Errorf("live: <Suspense>: %w", err))
+		sp.Children, err = run(slots["error"])
+	}
+	if err != nil {
+		return nil, err
+	}
+	r.enter(sp, f.path, f.cid)
+	return sp, nil
 }
