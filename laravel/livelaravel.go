@@ -77,9 +77,10 @@ func New(cfg ...Config) *Package {
 	if p.cfg.Templates == nil {
 		p.cfg.Templates = os.DirFS("resources/views")
 	}
-	p.cfg.Funcs = withVite(p.cfg.Funcs)
+	pub := &publicDir{fsys: p.cfg.Public}
+	p.cfg.Funcs = withVite(p.cfg.Funcs, pub)
 	if p.cfg.IslandAssets == nil {
-		a := &islandAssets{public: "public"}
+		a := &islandAssets{public: pub.dir}
 		p.cfg.IslandAssets = a.files
 	}
 	p.cfg.PureFuncs = withFuncs(pureFuncs(), p.cfg.PureFuncs)
@@ -109,7 +110,7 @@ func withFuncs(base, own template.FuncMap) template.FuncMap {
 // live templates, for a layout that loads the app's scripts (and with
 // them the islands the Vite plugin registers). Funcs of the app's own
 // win.
-func withVite(funcs template.FuncMap) template.FuncMap {
+func withVite(funcs template.FuncMap, pub *publicDir) template.FuncMap {
 	if _, ok := funcs["vite"]; ok {
 		return funcs
 	}
@@ -117,8 +118,17 @@ func withVite(funcs template.FuncMap) template.FuncMap {
 	for k, v := range funcs {
 		out[k] = v
 	}
-	assets := vite.New("public")
+	var mu sync.Mutex
+	byDir := map[string]*vite.Vite{} // one per directory, which caches its manifest
 	out["vite"] = func(entries ...string) (template.HTML, error) {
+		dir := pub.dir()
+		mu.Lock()
+		assets := byDir[dir]
+		if assets == nil {
+			assets = vite.New(dir)
+			byDir[dir] = assets
+		}
+		mu.Unlock()
 		tags, err := assets.Tags(context.Background(), entries...)
 		if errors.Is(err, vite.ErrNoManifest) {
 			// As the framework's own views do: pages render without
@@ -363,7 +373,10 @@ func (devCommand) Run(ctx context.Context, c *console.Console) error {
 // buildCommand is laravel live:build: go build with every component
 // registered through the live build overlay, so a production binary
 // needs no live.Register lines either.
-type buildCommand struct{ out string }
+type buildCommand struct {
+	out      string
+	noAssets bool
+}
 
 func (*buildCommand) Name() string { return "live:build" }
 
@@ -373,9 +386,11 @@ func (*buildCommand) Description() string {
 
 func (b *buildCommand) Flags(flags *flag.FlagSet) {
 	flags.StringVar(&b.out, "o", "", "write the binary to `file` (go build -o)")
+	flags.BoolVar(&b.noAssets, "no-assets", false, "don't run npm run build first")
 }
 
 func (b *buildCommand) Run(ctx context.Context, c *console.Console) error {
+	devtool.SkipAssets = b.noAssets
 	return devtool.Run("build", buildArgs(b.out, c.Args))
 }
 

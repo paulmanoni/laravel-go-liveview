@@ -1,7 +1,6 @@
 package devtool
 
 import (
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"os"
@@ -73,16 +72,7 @@ func startVite(root string) func() {
 	}
 }
 
-func hasDevScript(root string) bool {
-	b, err := os.ReadFile(filepath.Join(root, "package.json"))
-	if err != nil {
-		return false
-	}
-	var pkg struct {
-		Scripts map[string]string `json:"scripts"`
-	}
-	return json.Unmarshal(b, &pkg) == nil && pkg.Scripts["dev"] != ""
-}
+func hasDevScript(root string) bool { return hasScript(root, "dev") }
 
 // viteRunning reports whether the dev server public/hot names answers.
 func viteRunning(root string) bool {

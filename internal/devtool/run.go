@@ -50,6 +50,11 @@ func Run(cmd string, args []string) error {
 		if _, err := ov.refresh(); err != nil {
 			return err
 		}
+		if cmd == "build" && !SkipAssets {
+			if err := buildAssets(root); err != nil {
+				return err
+			}
+		}
 		c := exec.Command("go", append([]string{cmd, "-overlay=" + ov.file()}, args...)...)
 		c.Stdin, c.Stdout, c.Stderr = os.Stdin, os.Stdout, os.Stderr
 		return c.Run()

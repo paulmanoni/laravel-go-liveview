@@ -40,3 +40,17 @@ func TestHasDevScript(t *testing.T) {
 		t.Fatal("a dev script")
 	}
 }
+
+func TestBuildAssets(t *testing.T) {
+	root := t.TempDir()
+	if err := buildAssets(root); err != nil {
+		t.Fatal("no package.json: nothing to build", err)
+	}
+	os.WriteFile(filepath.Join(root, "package.json"), []byte(`{"scripts": {"build": "node -e \"require('fs').writeFileSync('built', '1')\""}}`), 0o644)
+	if err := buildAssets(root); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "built")); err != nil {
+		t.Fatal("npm run build didn't run")
+	}
+}
